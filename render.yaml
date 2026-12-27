@@ -4,7 +4,7 @@ services:
     runtime: node
     region: singapore
     plan: free
-    buildCommand: corepack enable && pnpm install --frozen-lockfile && pnpm -r build
+    buildCommand: corepack enable && NODE_ENV=development pnpm install --frozen-lockfile && pnpm -r build
     startCommand: pnpm --filter @medicore/server start
     healthCheckPath: /api/v1/health
     envVars:
