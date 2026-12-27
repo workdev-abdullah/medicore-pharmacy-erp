@@ -1,0 +1,6 @@
+# MEDICORE — Known Limitations & Remaining Milestones
+
+1. **Remaining Milestones (B through G)**: This archive completes **Milestone A (all 22 Part 7 repairs)** and **Milestone A2 (Final Pharmacy Counter, Compliance, CDSCO 2026 Rules, A4/80mm/58mm Invoice & Doctor Analytics)**. Milestones B (Remaining Backend ERP), C (Remaining Admin Frontend Screens), D (Full BI Reporting + CSV), E (`apps/storefront`), F (Capacitor Android + WhatsApp), and G (Read-Only AI Assistant) remain to reach `MEDICORE_COMPLETE_FINAL.zip`.
+2. **Local Windows 11 Execution Required**: `pnpm-lock.yaml`, TypeScript builds, ESLint, unit tests, and `MongoMemoryReplSet` integration tests could not be executed in the Python-only sandbox and must be run on your Windows 11 laptop.
+3. **OCR Provider Abstraction**: `ocr.service.ts` provides private local storage + deterministic regex hint extraction for pre-filling review drafts; a production cloud OCR engine (e.g., Vision/Document AI) and antivirus scanner can be plugged into that adapter without changing the review/dispensing workflow.
+4. **Regulatory & Tax Disclaimers**: GST calculation, Drugs Rules Rule 65 digital records, and DPDP privacy workflows require independent sign-off by a qualified Indian CA, legal counsel, and State Licensing Authority before production use.

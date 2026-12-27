@@ -1,0 +1,15 @@
+# Changelog — MEDICORE Production-Ready Release (v1.0.0)
+
+## [1.0.0] - 2026-12-26
+### Fixed
+- **Deterministic Environment & Local MongoDB `rs0` Guard (`apps/server/src/config/env.ts`, `database.ts`):** Fixed dotenv precedence (`process.env` > `apps/server/.env.local` > `apps/server/.env` > root `.env.local` > root `.env`), prevented `.env` loading in test runs, redacted credentials in connection errors, and blocked accidental MongoDB Atlas connections in development unless `ALLOW_ATLAS_IN_DEV=true`.
+- **Server Unit Test Timeout Fix (`mvp.test.ts`, `logger.ts`, `rateLimiter.ts`):** Moved cold `createApp()` import out of the 5000ms individual test into `beforeAll`, prevented `pino-pretty` worker spawn in test mode, isolated per-app rate limiters, and added clean socket/worker teardown in `afterAll`.
+
+### Added / Changed
+- **Complete Separation of Retail POS and Wholesale B2B:**
+  - **Retail POS (`RetailPosPage.tsx`, `compliance.service.ts`):** Fast 2-field customer intake (`Name*`, `Mobile*` non-unique); direct billing for non-prescription items with zero Rx/doctor prompts; physical prescription check by Registered Pharmacist for Schedule H & H1 (NO photo/PDF upload, NO "Link Approved Prescription"); auto-populated Doctor Master; automatic searchable & CSV-exportable 3-year Schedule H1 Register; repeat-dispensing enforcement; cashier-without-permission block.
+  - **Wholesale B2B (`WholesalePosPage.tsx`, `modules/wholesale/`):** Independent `WholesaleBuyer` master with drug licence verification (`Form 20/21/20B/21B`), `WholesalePriceList` with MOQ and quantity-break tiers, credit limit & buyer ledger, signed order ref, competent person supervision, and zero patient-prescription UI.
+- **Configurable Versioned Medicine Classification (`modules/regulatory/`):** Supports `NON_PRESCRIPTION`, `SCHEDULE_H`, `SCHEDULE_H1`, `SCHEDULE_X`, `NDPS_CONTROLLED`, `PROHIBITED_BANNED_WITHDRAWN`, `LICENCE_RESTRICTED`, and `UNKNOWN` (never defaults to OTC). Applies most-restrictive precedence and includes 2026 CDSCO Gazette rules (`G.S.R. 377(E)` Pregabalin H1 effective 2026-11-09, `G.S.R. 607(E)` future 2027-01-08, `G.S.R. 506(E)` future H2 QR, `G.S.R. 791(E)` draft CCTV).
+- **Complete Inventory, Purchases & Finance:** Added `ManufacturerModel`, product edit/deactivate, inter-branch stock transfers (`POST /inventory/transfers`), movement history, purchase returns & `DEBIT_NOTE` generation, and immutable post-close cash register adjustments.
+- **Customer Online Storefront (`apps/storefront` + `modules/storefront/`):** Mobile-first storefront sharing live branch catalog & FEFO stock reservations, Name+Mobile checkout without forced Rx image upload, optional OTP order history, regulated home-delivery safeguard, cancel/reorder/invoice access, and Admin `OrdersPage` requiring physical prescription verification at branch pickup.
+- **Full Reports & Admin Settings:** Added `/analytics/overview`, `/inventory`, `/parties`, `/gst`, `/doctors`, `ReportsPage`, `SettingsPage`, `orgRouter`, `usersRouter`, `rolesRouter`, and removed hardcoded admin passwords from `seed.ts` and `LoginPage.tsx`.

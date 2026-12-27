@@ -1,0 +1,31 @@
+{
+  "name": "medicore",
+  "version": "1.0.0",
+  "private": true,
+  "description": "MEDICORE \u2014 Production-Ready Pharmacy ERP, Retail POS, Wholesale B2B & Online Ordering Platform",
+  "packageManager": "pnpm@9.15.0",
+  "engines": {
+    "node": ">=20.0.0",
+    "pnpm": ">=9.0.0"
+  },
+  "scripts": {
+    "dev": "turbo run dev",
+    "dev:pnpm": "pnpm -r --parallel dev",
+    "dev:server": "pnpm --filter @medicore/server dev",
+    "dev:web": "pnpm --filter @medicore/web dev",
+    "dev:storefront": "pnpm --filter @medicore/storefront dev",
+    "build": "turbo run build",
+    "build:pnpm": "pnpm -r build",
+    "typecheck": "turbo run typecheck",
+    "lint": "turbo run lint",
+    "test": "turbo run test",
+    "test:integration": "pnpm --filter @medicore/server test:integration",
+    "sync-indexes": "pnpm --filter @medicore/server sync-indexes",
+    "seed": "pnpm --filter @medicore/server seed",
+    "clean": "turbo run clean"
+  },
+  "devDependencies": {
+    "turbo": "^2.3.3",
+    "typescript": "^5.7.2"
+  }
+}
