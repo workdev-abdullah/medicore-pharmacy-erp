@@ -10,9 +10,99 @@ function getInitialLayout(): PrintLayout {
     const saved = localStorage.getItem(PRINT_LAYOUT_STORAGE_KEY);
     if (saved === 'A4' || saved === '80MM' || saved === '58MM') return saved;
   } catch {
-    // ignore storage errors
+    // Ignore storage errors (for example, browser privacy settings).
   }
   return 'A4';
+}
+
+function formatDateIN(value: unknown): string {
+  if (!value) return '-';
+  const date = value instanceof Date ? value : new Date(value as string | number);
+  if (Number.isNaN(date.getTime())) return String(value);
+  return date.toLocaleDateString('en-IN', {
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+  });
+}
+
+function formatDateTimeIN(value: unknown): string {
+  if (!value) return '-';
+  const date = value instanceof Date ? value : new Date(value as string | number);
+  if (Number.isNaN(date.getTime())) return String(value);
+  return date.toLocaleString('en-IN', {
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: true,
+  });
+}
+
+function formatExpiryMMYY(value: unknown): string {
+  if (!value) return '-';
+  const date = value instanceof Date ? value : new Date(value as string | number);
+  if (Number.isNaN(date.getTime())) return String(value);
+  return `${String(date.getMonth() + 1).padStart(2, '0')}/${String(date.getFullYear()).slice(-2)}`;
+}
+
+function textOrDash(value: unknown): string {
+  if (value === null || value === undefined || value === '') return '-';
+  return String(value);
+}
+
+const ONES = [
+  '', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine',
+  'Ten', 'Eleven', 'Twelve', 'Thirteen', 'Fourteen', 'Fifteen', 'Sixteen',
+  'Seventeen', 'Eighteen', 'Nineteen',
+];
+const TENS = ['', '', 'Twenty', 'Thirty', 'Forty', 'Fifty', 'Sixty', 'Seventy', 'Eighty', 'Ninety'];
+
+function twoDigitWords(value: number): string {
+  if (value < 20) return ONES[value] || '';
+  return `${TENS[Math.floor(value / 10)]}${value % 10 ? ` ${ONES[value % 10]}` : ''}`;
+}
+
+function numberToIndianWords(value: number): string {
+  if (!Number.isFinite(value) || value <= 0) return 'Zero';
+  let number = Math.floor(value);
+  if (number > 999999999) return String(number);
+
+  const parts: string[] = [];
+  const crore = Math.floor(number / 10000000);
+  number %= 10000000;
+  const lakh = Math.floor(number / 100000);
+  number %= 100000;
+  const thousand = Math.floor(number / 1000);
+  number %= 1000;
+  const hundred = Math.floor(number / 100);
+  const remainder = number % 100;
+
+  if (crore) parts.push(`${numberToIndianWords(crore)} Crore`);
+  if (lakh) parts.push(`${twoDigitWords(lakh)} Lakh`);
+  if (thousand) parts.push(`${twoDigitWords(thousand)} Thousand`);
+  if (hundred) parts.push(`${ONES[hundred]} Hundred`);
+  if (remainder) parts.push(twoDigitWords(remainder));
+  return parts.join(' ');
+}
+
+function amountInWords(amountPaise: number): string {
+  const safeAmount = Math.max(0, Math.round(amountPaise || 0));
+  const rupees = Math.floor(safeAmount / 100);
+  const paise = safeAmount % 100;
+  const rupeeWords = `${numberToIndianWords(rupees)} Rupees`;
+  return paise ? `${rupeeWords} and ${numberToIndianWords(paise)} Paise Only` : `${rupeeWords} Only`;
+}
+
+function getLineAmount(item: any): number {
+  return item.taxSnapshot?.lineTotalPaise ?? item.lineTotalPaise ?? item.amountPaise ?? 0;
+}
+
+function getTaxRateLabel(item: any): string {
+  const rateBps = item.taxSnapshot?.rateBps;
+  if (typeof rateBps !== 'number') return '-';
+  return `${(rateBps / 100).toFixed(rateBps % 100 === 0 ? 0 : 2)}%`;
 }
 
 export function InvoicePrintModal({ sale, onClose }: { sale: any; onClose: () => void }) {
@@ -24,7 +114,7 @@ export function InvoicePrintModal({ sale, onClose }: { sale: any; onClose: () =>
     try {
       localStorage.setItem(PRINT_LAYOUT_STORAGE_KEY, next);
     } catch {
-      // ignore storage errors
+      // Ignore storage errors.
     }
   }
 
@@ -32,17 +122,25 @@ export function InvoicePrintModal({ sale, onClose }: { sale: any; onClose: () =>
   const cust = sale.customerSnapshot ?? {};
   const rx = sale.prescriptionSnapshot;
   const ws = sale.wholesaleSnapshot;
+  const pharmacist = sale.pharmacistSnapshot ?? {};
   const isWholesale = sale.saleType === 'WHOLESALE';
   const isCancelled = sale.status === 'CANCELLED';
   const isRxSale = !isWholesale && sale.purchaseBasis === 'PRESCRIPTION_PROVIDED' && Boolean(rx);
 
-  const items: any[] = sale.items ?? [];
-  const totalDiscountPaise = items.reduce((s, i) => s + (i.discountPaise ?? 0), 0);
-  const totalMrpPaise = items.reduce((s, i) => s + (i.mrpPaise ?? 0) * (i.quantity ?? 0), 0);
+  const items: any[] = Array.isArray(sale.items) ? sale.items : [];
+  const totalDiscountPaise = items.reduce((sum, item) => sum + (item.discountPaise ?? 0), 0);
+  const totalMrpPaise = items.reduce(
+    (sum, item) => sum + (item.mrpPaise ?? 0) * (item.quantity ?? 0),
+    0,
+  );
   const totalSavingsPaise = Math.max(0, totalMrpPaise - (sale.grandTotalPaise ?? 0));
-  const cgstTotal = items.reduce((s, i) => s + (i.taxSnapshot?.cgstPaise ?? 0), 0);
-  const sgstTotal = items.reduce((s, i) => s + (i.taxSnapshot?.sgstPaise ?? 0), 0);
-  const igstTotal = items.reduce((s, i) => s + (i.taxSnapshot?.igstPaise ?? 0), 0);
+  const cgstTotal = items.reduce((sum, item) => sum + (item.taxSnapshot?.cgstPaise ?? 0), 0);
+  const sgstTotal = items.reduce((sum, item) => sum + (item.taxSnapshot?.sgstPaise ?? 0), 0);
+  const igstTotal = items.reduce((sum, item) => sum + (item.taxSnapshot?.igstPaise ?? 0), 0);
+  const totalTaxPaise = items.reduce(
+    (sum, item) => sum + (item.taxSnapshot?.totalTaxPaise ?? 0),
+    0,
+  );
 
   const displayLicenses = isWholesale
     ? pharm.wholesaleLicenseNos?.length
@@ -51,21 +149,67 @@ export function InvoicePrintModal({ sale, onClose }: { sale: any; onClose: () =>
     : pharm.drugLicenseNos;
 
   const paymentSummary = (sale.payments ?? []).length > 0
-    ? (sale.payments as any[]).map((p) => `${p.method} (${formatINR(p.amountPaise)})`).join(', ')
+    ? (sale.payments as any[])
+        .map((payment) => `${payment.method} (${formatINR(payment.amountPaise)})`)
+        .join(', ')
     : null;
+
+  const invoiceDate = sale.createdAt ?? sale.invoiceDate ?? sale.date;
+  const invoiceNumber = sale.invoiceNumber ?? sale.memoNumber ?? sale.memoNo ?? '-';
+  const memoNumber = sale.memoNumber ?? sale.memoNo ?? sale.invoiceNumber ?? '-';
+  const registerSerial = rx?.prescriptionRegisterSerialNo ?? sale.prescriptionRegisterSerialNo;
+  const patientName = rx?.patientName ?? sale.patientSnapshot?.name ?? cust.patientName;
+  const prescriberName = rx?.prescriberName ?? sale.doctorSnapshot?.name;
+  const prescriberRegNo = rx?.prescriberRegNo ?? sale.doctorSnapshot?.registrationNumber;
+  const pharmacistName = rx?.pharmacistName ?? pharmacist.name ?? pharmacist.legalName;
+  const pharmacistRegNo = rx?.pharmacistRegNo ?? pharmacist.registrationNumber;
+  const pharmacistDisplay = pharmacistName
+    ? `${pharmacistName}${pharmacistRegNo ? ` (Reg: ${pharmacistRegNo})` : ''}`
+    : '';
+  const footerText = pharm.invoiceFooterText ?? pharm.termsAndConditions;
+  const billHeading = isWholesale
+    ? `WHOLESALE ${sale.documentTitle || 'TAX INVOICE'}`
+    : sale.documentTitle || 'CASH MEMO / TAX INVOICE';
 
   const dynamicPrintCss =
     layout === 'A4'
-      ? `@media print { @page { size: A4 portrait; margin: 10mm; } body * { visibility: hidden; } #medicore-print-root, #medicore-print-root * { visibility: visible; } #medicore-print-root { position: absolute; left: 0; top: 0; width: 100%; max-width: 100%; border: none !important; box-shadow: none !important; padding: 0 !important; } }`
+      ? `@media print {
+          @page { size: A4 portrait; margin: 7mm; }
+          html, body { margin: 0 !important; padding: 0 !important; background: #fff !important; }
+          body * { visibility: hidden !important; }
+          #medicore-print-root, #medicore-print-root * { visibility: visible !important; }
+          #medicore-print-root { position: absolute !important; left: 0 !important; top: 0 !important; width: 100% !important; max-width: none !important; margin: 0 !important; padding: 0 !important; border: 0 !important; border-radius: 0 !important; box-shadow: none !important; font-size: 8px !important; line-height: 1.25 !important; }
+          #medicore-print-root table { width: 100% !important; table-layout: fixed !important; border-collapse: collapse !important; }
+          #medicore-print-root th, #medicore-print-root td { padding: 3px 2px !important; overflow-wrap: anywhere !important; }
+          #medicore-print-root thead { display: table-header-group; }
+          #medicore-print-root tr, #medicore-print-root .print-avoid-break { break-inside: avoid !important; page-break-inside: avoid !important; }
+          .no-print { display: none !important; }
+        }`
       : layout === '80MM'
-        ? `@media print { @page { size: 80mm auto; margin: 2mm; } body * { visibility: hidden; } #medicore-print-root, #medicore-print-root * { visibility: visible; } #medicore-print-root { position: absolute; left: 0; top: 0; width: 76mm !important; max-width: 76mm !important; font-size: 10px !important; line-height: 1.3 !important; border: none !important; box-shadow: none !important; padding: 2mm !important; } }`
-        : `@media print { @page { size: 58mm auto; margin: 1.5mm; } body * { visibility: hidden; } #medicore-print-root, #medicore-print-root * { visibility: visible; } #medicore-print-root { position: absolute; left: 0; top: 0; width: 54mm !important; max-width: 54mm !important; font-size: 9px !important; line-height: 1.25 !important; border: none !important; box-shadow: none !important; padding: 1.5mm !important; } }`;
+        ? `@media print {
+            @page { size: 80mm auto; margin: 2mm; }
+            html, body { margin: 0 !important; padding: 0 !important; background: #fff !important; }
+            body * { visibility: hidden !important; }
+            #medicore-print-root, #medicore-print-root * { visibility: visible !important; }
+            #medicore-print-root { position: absolute !important; left: 0 !important; top: 0 !important; width: 76mm !important; max-width: 76mm !important; margin: 0 !important; padding: 2mm !important; border: 0 !important; box-shadow: none !important; font-size: 9px !important; line-height: 1.28 !important; }
+            #medicore-print-root .thermal-hide { display: none !important; }
+            .no-print { display: none !important; }
+          }`
+        : `@media print {
+            @page { size: 58mm auto; margin: 1.5mm; }
+            html, body { margin: 0 !important; padding: 0 !important; background: #fff !important; }
+            body * { visibility: hidden !important; }
+            #medicore-print-root, #medicore-print-root * { visibility: visible !important; }
+            #medicore-print-root { position: absolute !important; left: 0 !important; top: 0 !important; width: 54mm !important; max-width: 54mm !important; margin: 0 !important; padding: 1.5mm !important; border: 0 !important; box-shadow: none !important; font-size: 8px !important; line-height: 1.22 !important; }
+            #medicore-print-root .thermal-hide { display: none !important; }
+            .no-print { display: none !important; }
+          }`;
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4">
       <style>{dynamicPrintCss}</style>
-      <div className="flex max-h-[92vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl bg-white shadow-xl">
-        {/* Toolbar */}
+      <div className="flex max-h-[92vh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl bg-white shadow-xl">
+        {/* Existing print toolbar and saved paper-size preference are retained. */}
         <div className="no-print flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-5 py-3">
           <div className="flex flex-wrap items-center gap-2">
             <span className="text-sm font-bold text-slate-900">
@@ -98,22 +242,23 @@ export function InvoicePrintModal({ sale, onClose }: { sale: any; onClose: () =>
               type="button"
               onClick={onClose}
               className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100"
+              aria-label="Close invoice preview"
             >
               <X className="h-4 w-4" />
             </button>
           </div>
         </div>
 
-        {/* Printable Document Preview */}
+        {/* Printable document preview. Existing retail/wholesale data is preserved. */}
         <div className="flex-1 overflow-auto bg-slate-100 p-6">
           <div
             id="medicore-print-root"
             className={`mx-auto bg-white text-slate-900 shadow-sm ${
               layout === 'A4'
-                ? 'max-w-[210mm] rounded-lg border p-8 text-xs'
+                ? 'max-w-[210mm] rounded-lg border p-6 text-[10px]'
                 : layout === '80MM'
-                  ? 'w-[80mm] border p-3 text-[11px] leading-tight'
-                  : 'w-[58mm] border p-2 text-[10px] leading-tight'
+                  ? 'w-[80mm] border p-3 text-[10px] leading-tight'
+                  : 'w-[58mm] border p-2 text-[9px] leading-tight'
             }`}
           >
             {isCancelled && (
@@ -122,179 +267,164 @@ export function InvoicePrintModal({ sale, onClose }: { sale: any; onClose: () =>
               </div>
             )}
 
-            {/* Pharmacy Header */}
-            <div className="border-b border-slate-400 pb-2 text-center">
-              <p className={`${layout === 'A4' ? 'text-base' : 'text-xs'} font-bold uppercase`}>
+            {/* Pharmacy identity and licence header, following the supplied bill format. */}
+            <div className="print-avoid-break border-b-2 border-slate-700 pb-2 text-center">
+              <p className={`${layout === 'A4' ? 'text-base' : 'text-xs'} font-extrabold uppercase tracking-wide`}>
                 {pharm.legalName || 'MEDICORE Pharmacy'}
               </p>
+              {(pharm.businessDescription || pharm.pharmacyType) && (
+                <p className="font-semibold">{pharm.businessDescription || pharm.pharmacyType}</p>
+              )}
               <p className="font-semibold">
-                {pharm.branchName} ({pharm.branchCode})
+                {[pharm.addressLine1, pharm.addressLine2, pharm.city, pharm.district, pharm.state, pharm.pinCode]
+                  .filter(Boolean)
+                  .join(', ') || pharm.address || ''}
               </p>
-              {pharm.address && <p>{pharm.address}</p>}
-              {pharm.phone && <p>Tel: {pharm.phone}</p>}
-              {displayLicenses?.length > 0 && (
-                <p>
-                  {isWholesale ? 'Wholesale DL:' : 'Retail DL:'} {displayLicenses.join(', ')}
-                </p>
-              )}
-              {pharm.gstin && (
-                <p>
-                  GSTIN: {pharm.gstin} (State: {pharm.stateCode})
-                </p>
-              )}
-              <p className="mt-1 font-bold uppercase">
-                {isWholesale
-                  ? `WHOLESALE ${sale.documentTitle || 'TAX INVOICE'}`
-                  : sale.documentTitle || 'CASH MEMO / TAX INVOICE'}
+              <p>
+                {[
+                  pharm.phone ? `Phone: ${pharm.phone}` : '',
+                  pharm.mobile ? `Mobile: ${pharm.mobile}` : '',
+                  pharm.email ? `Email: ${pharm.email}` : '',
+                ].filter(Boolean).join(' | ')}
+              </p>
+              <p className="font-semibold">
+                {displayLicenses?.length > 0
+                  ? `${isWholesale ? 'Wholesale Drug Licence' : 'Retail Drug Licence'}: ${displayLicenses.join(', ')}`
+                  : ''}
+                {pharm.gstin ? `  |  GSTIN: ${pharm.gstin}` : ''}
+              </p>
+              {pharm.stateCode && <p>State Code: {pharm.stateCode}</p>}
+              <p className="mt-1 border-y border-slate-500 py-1 font-extrabold uppercase tracking-wide">
+                {billHeading}
               </p>
             </div>
 
-            {/* Invoice & Customer Info */}
-            <div className="mt-2 space-y-0.5 border-b border-dashed border-slate-400 pb-2">
-              <div className={layout === 'A4' ? 'flex justify-between gap-2' : 'space-y-0.5'}>
-                <p>
-                  <b>Invoice:</b> {sale.invoiceNumber}
-                </p>
-                <p>
-                  <b>Date:</b> {new Date(sale.createdAt).toLocaleString('en-IN')}
-                </p>
-              </div>
-              {isWholesale && ws ? (
+            {/* Memo, invoice number, date/time and party information. */}
+            <div className="print-avoid-break mt-2 grid grid-cols-2 gap-x-3 gap-y-1 border-b border-dashed border-slate-500 pb-2">
+              <p><b>Memo No:</b> {textOrDash(memoNumber)}</p>
+              <p className="text-right"><b>Invoice No:</b> {textOrDash(invoiceNumber)}</p>
+              <p><b>Date:</b> {formatDateIN(invoiceDate)}</p>
+              <p className="text-right"><b>Time:</b> {invoiceDate ? new Date(invoiceDate).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', hour12: true }) : '-'}</p>
+              {!isWholesale && (
                 <>
-                  <p>
-                    <b>Buyer:</b> {ws.businessName} ({ws.buyerType})
-                  </p>
-                  <p>
-                    <b>Address:</b> {ws.address}
-                  </p>
-                  {ws.gstin && (
-                    <p>
-                      <b>Buyer GSTIN:</b> {ws.gstin} • PoS: {ws.stateCode}
-                    </p>
+                  <p><b>Patient / Customer:</b> {textOrDash(patientName || cust.name)}</p>
+                  <p className="text-right"><b>Mobile:</b> {textOrDash(cust.phone || sale.customerPhone)}</p>
+                  {(cust.statutoryAddress || cust.address) && (
+                    <p className="col-span-2"><b>Address:</b> {cust.statutoryAddress || cust.address}</p>
                   )}
+                </>
+              )}
+              {isWholesale && ws && (
+                <>
+                  <p className="col-span-2"><b>Buyer:</b> {textOrDash(ws.businessName)} ({textOrDash(ws.buyerType)})</p>
+                  <p className="col-span-2"><b>Address:</b> {textOrDash(ws.address)}</p>
+                  {ws.gstin && <p><b>Buyer GSTIN:</b> {ws.gstin}</p>}
+                  {ws.stateCode && <p><b>Place of Supply:</b> {ws.stateCode}</p>}
                   {ws.drugLicenses?.length > 0 && (
-                    <p>
-                      <b>Buyer Lic:</b>{' '}
-                      {ws.drugLicenses.map((l: any) => `${l.formType}:${l.licenseNumber}`).join(', ')}
+                    <p className="col-span-2">
+                      <b>Buyer Drug Licence:</b>{' '}
+                      {ws.drugLicenses.map((license: any) => `${license.formType}:${license.licenseNumber}`).join(', ')}
                     </p>
                   )}
-                  {ws.signedOrderRef && (
-                    <p>
-                      <b>Order Ref:</b> {ws.signedOrderRef}
-                    </p>
-                  )}
-                  {ws.competentPersonName && (
-                    <p>
-                      <b>Competent Person:</b> {ws.competentPersonName}
-                    </p>
-                  )}
-                </>
-              ) : (
-                <>
-                  <p>
-                    <b>Customer:</b> {cust.name} {cust.phone ? `(${cust.phone})` : ''}
-                  </p>
-                  {cust.statutoryAddress && (
-                    <p>
-                      <b>Address:</b> {cust.statutoryAddress}
-                    </p>
-                  )}
+                  {ws.signedOrderRef && <p><b>Order Ref:</b> {ws.signedOrderRef}</p>}
+                  {ws.competentPersonName && <p><b>Competent Person:</b> {ws.competentPersonName}</p>}
                 </>
               )}
+              {!isWholesale && isRxSale && (
+                <>
+                  <p><b>Doctor:</b> {textOrDash(prescriberName)}</p>
+                  {prescriberRegNo && <p className="text-right"><b>Reg. No:</b> {prescriberRegNo}</p>}
+                  {registerSerial && <p className="col-span-2"><b>Prescription Register No:</b> {registerSerial}</p>}
+                </>
+              )}
+              {sale.deliveryType && <p className="col-span-2"><b>Delivery:</b> {sale.deliveryType}</p>}
             </div>
 
-            {/* Prescription Details (Schedule H / H1) */}
+            {/* Prescription and pharmacist information is retail-only; never shown on wholesale invoices. */}
             {isRxSale && (
-              <div className="mt-2 space-y-0.5 border-b border-dashed border-slate-400 pb-2">
-                <p>
-                  <b>Patient:</b> {rx.patientName}
-                </p>
-                <p>
-                  <b>Prescriber:</b> {rx.prescriberName}
-                  {rx.prescriberRegNo ? ` (Reg: ${rx.prescriberRegNo})` : ''}
-                </p>
-                <p>
-                  <b>Rx Reg Serial:</b> {rx.prescriptionRegisterSerialNo}
-                </p>
-                <p>
-                  <b>Pharmacist:</b> {rx.pharmacistName} (Reg: {rx.pharmacistRegNo})
-                </p>
+              <div className="print-avoid-break mt-2 grid grid-cols-2 gap-x-3 gap-y-1 border-b border-dashed border-slate-500 pb-2">
+                <p><b>Patient:</b> {textOrDash(rx.patientName)}</p>
+                <p><b>Prescriber:</b> {textOrDash(rx.prescriberName)}</p>
+                {rx.prescriberRegNo && <p><b>Doctor Reg.:</b> {rx.prescriberRegNo}</p>}
+                {registerSerial && <p><b>Rx Register Serial:</b> {registerSerial}</p>}
+                <p className="col-span-2"><b>Dispensed / Checked by:</b> {textOrDash(pharmacistDisplay || rx.pharmacistName)}</p>
               </div>
             )}
 
-            {/* Line Items */}
+            {/* A4 item register-style grid, including the fields visible on your sample bill. */}
             {layout === 'A4' ? (
-              <table className="mt-3 w-full border-collapse text-left text-[11px]">
+              <table className="mt-2 w-full border-collapse text-left text-[8px] leading-tight">
                 <thead>
-                  <tr className="border-b border-slate-400 bg-slate-50">
-                    <th className="py-1.5 pr-2">Medicine / Mfr</th>
-                    <th className="py-1.5 pr-2">Batch / Exp</th>
-                    <th className="py-1.5 pr-2">HSN</th>
-                    <th className="py-1.5 pr-2 text-right">Qty</th>
-                    <th className="py-1.5 pr-2 text-right">MRP</th>
-                    <th className="py-1.5 pr-2 text-right">Rate</th>
-                    <th className="py-1.5 pr-2 text-right">Disc</th>
-                    <th className="py-1.5 pr-2 text-right">Taxable</th>
-                    <th className="py-1.5 pr-2 text-right">GST</th>
-                    <th className="py-1.5 text-right">Amount</th>
+                  <tr className="border-y border-slate-700 bg-slate-100">
+                    <th className="w-[4%] px-1 py-1 text-left">Qty</th>
+                    <th className="w-[17%] px-1 py-1">Product Name</th>
+                    <th className="w-[4%] px-1 py-1">Sch.</th>
+                    <th className="w-[6%] px-1 py-1">HSN</th>
+                    <th className="w-[6%] px-1 py-1">Pack</th>
+                    <th className="w-[8%] px-1 py-1">Mfg.</th>
+                    <th className="w-[9%] px-1 py-1">Batch</th>
+                    <th className="w-[6%] px-1 py-1">Expiry</th>
+                    <th className="w-[7%] px-1 py-1 text-right">Old MRP</th>
+                    <th className="w-[7%] px-1 py-1 text-right">MRP</th>
+                    <th className="w-[6%] px-1 py-1 text-right">Disc.</th>
+                    <th className="w-[7%] px-1 py-1 text-right">GST</th>
+                    <th className="w-[13%] px-1 py-1 text-right">Amount</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-200">
-                  {items.map((item: any, idx: number) => (
-                    <tr key={item._id || idx}>
-                      <td className="py-1.5 pr-2">
-                        <div className="font-semibold">{item.productName}</div>
-                        <div className="text-[10px] text-slate-500">{item.manufacturer}</div>
+                <tbody>
+                  {items.map((item: any, index: number) => (
+                    <tr key={item._id || index} className="border-b border-slate-300 align-top">
+                      <td className="px-1 py-1">{textOrDash(item.quantity)}</td>
+                      <td className="px-1 py-1">
+                        <div className="font-bold">{textOrDash(item.productName)}</div>
+                        {item.genericName && <div>{item.genericName}</div>}
                       </td>
-                      <td className="py-1.5 pr-2">
-                        <div>{item.batchNumber}</div>
-                        <div className="text-[10px] text-slate-500">
-                          {new Date(item.expiryDate).toLocaleDateString('en-IN')}
-                        </div>
+                      <td className="px-1 py-1">{textOrDash(item.schedule || item.regulatorySchedule)}</td>
+                      <td className="px-1 py-1">{textOrDash(item.taxSnapshot?.hsnSacCode || item.hsnSacCode)}</td>
+                      <td className="px-1 py-1">{textOrDash(item.packSize || item.pack || item.unit)}</td>
+                      <td className="px-1 py-1">{textOrDash(item.manufacturer || item.manufacturerName)}</td>
+                      <td className="px-1 py-1 break-all">{textOrDash(item.batchNumber)}</td>
+                      <td className="px-1 py-1">{formatExpiryMMYY(item.expiryDate)}</td>
+                      <td className="px-1 py-1 text-right">{formatINR(item.oldMrpPaise ?? item.mrpPaise ?? 0)}</td>
+                      <td className="px-1 py-1 text-right">{formatINR(item.mrpPaise ?? 0)}</td>
+                      <td className="px-1 py-1 text-right">{formatINR(item.discountPaise ?? 0)}</td>
+                      <td className="px-1 py-1 text-right">
+                        <div>{getTaxRateLabel(item)}</div>
+                        <div>{formatINR(item.taxSnapshot?.totalTaxPaise ?? 0)}</div>
                       </td>
-                      <td className="py-1.5 pr-2">{item.taxSnapshot?.hsnSacCode || '3004'}</td>
-                      <td className="py-1.5 pr-2 text-right">{item.quantity}</td>
-                      <td className="py-1.5 pr-2 text-right">{formatINR(item.mrpPaise)}</td>
-                      <td className="py-1.5 pr-2 text-right">{formatINR(item.unitPricePaise)}</td>
-                      <td className="py-1.5 pr-2 text-right">{formatINR(item.discountPaise ?? 0)}</td>
-                      <td className="py-1.5 pr-2 text-right">{formatINR(item.taxSnapshot?.taxableValuePaise ?? 0)}</td>
-                      <td className="py-1.5 pr-2 text-right">
-                        {((item.taxSnapshot?.rateBps ?? 0) / 100).toFixed(0)}% (
-                        {formatINR(item.taxSnapshot?.totalTaxPaise ?? 0)})
-                      </td>
-                      <td className="py-1.5 text-right font-semibold">
-                        {formatINR(item.taxSnapshot?.lineTotalPaise ?? 0)}
-                      </td>
+                      <td className="px-1 py-1 text-right font-bold">{formatINR(getLineAmount(item))}</td>
                     </tr>
                   ))}
                 </tbody>
               </table>
             ) : (
-              <div className="mt-2 divide-y divide-dashed border-b border-dashed border-slate-400 pb-2">
-                {items.map((item: any, idx: number) => (
-                  <div key={item._id || idx} className="py-1">
-                    <div className="break-words font-bold">{item.productName}</div>
+              <div className="mt-2 divide-y divide-dashed border-b border-dashed border-slate-500 pb-2">
+                {items.map((item: any, index: number) => (
+                  <div key={item._id || index} className="py-1.5">
+                    <div className="break-words font-bold">{textOrDash(item.productName)}</div>
                     <div className="break-words text-[9px] text-slate-600">
-                      B:{item.batchNumber} | Exp:{new Date(item.expiryDate).toLocaleDateString('en-IN')} | MRP:
-                      {formatINR(item.mrpPaise)}
+                      Qty: {textOrDash(item.quantity)} | Sch: {textOrDash(item.schedule || item.regulatorySchedule)} | Pack: {textOrDash(item.packSize || item.pack || item.unit)}
                     </div>
-                    <div className="flex justify-between">
+                    <div className="break-words text-[9px] text-slate-600">
+                      Mfr: {textOrDash(item.manufacturer || item.manufacturerName)} | Batch: {textOrDash(item.batchNumber)} | Exp: {formatExpiryMMYY(item.expiryDate)}
+                    </div>
+                    <div className="flex justify-between gap-2">
                       <span>
-                        {item.quantity} × {formatINR(item.unitPricePaise)}
-                        {(item.discountPaise ?? 0) > 0 ? ` (-${formatINR(item.discountPaise)})` : ''}
+                        MRP {formatINR(item.mrpPaise ?? 0)}
+                        {(item.discountPaise ?? 0) > 0 ? ` | Disc ${formatINR(item.discountPaise)}` : ''}
                       </span>
-                      <span className="font-bold">{formatINR(item.taxSnapshot?.lineTotalPaise ?? 0)}</span>
+                      <span className="font-bold">{formatINR(getLineAmount(item))}</span>
                     </div>
                   </div>
                 ))}
               </div>
             )}
 
-            {/* Totals & Tax Summary */}
-            <div className="mt-2.5 space-y-0.5 border-b border-dashed border-slate-400 pb-2">
+            {/* Tax, discount, rounding, payment and net amount summary retained and expanded. */}
+            <div className="print-avoid-break mt-2 space-y-0.5 border-b border-dashed border-slate-500 pb-2">
               <div className="flex justify-between">
-                <span>Taxable Value</span>
-                <span>{formatINR(sale.subtotalPaise)}</span>
+                <span>Taxable Value / Subtotal</span>
+                <span>{formatINR(sale.subtotalPaise ?? 0)}</span>
               </div>
               {totalDiscountPaise > 0 && (
                 <div className="flex justify-between">
@@ -302,52 +432,64 @@ export function InvoicePrintModal({ sale, onClose }: { sale: any; onClose: () =>
                   <span>-{formatINR(totalDiscountPaise)}</span>
                 </div>
               )}
-              {cgstTotal > 0 && (
-                <div className="flex justify-between">
-                  <span>CGST</span>
-                  <span>{formatINR(cgstTotal)}</span>
-                </div>
+              {cgstTotal > 0 && <div className="flex justify-between"><span>CGST</span><span>{formatINR(cgstTotal)}</span></div>}
+              {sgstTotal > 0 && <div className="flex justify-between"><span>SGST</span><span>{formatINR(sgstTotal)}</span></div>}
+              {igstTotal > 0 && <div className="flex justify-between"><span>IGST</span><span>{formatINR(igstTotal)}</span></div>}
+              {totalTaxPaise > 0 && (
+                <div className="flex justify-between"><span>Total GST</span><span>{formatINR(totalTaxPaise)}</span></div>
               )}
-              {sgstTotal > 0 && (
-                <div className="flex justify-between">
-                  <span>SGST</span>
-                  <span>{formatINR(sgstTotal)}</span>
-                </div>
-              )}
-              {igstTotal > 0 && (
-                <div className="flex justify-between">
-                  <span>IGST</span>
-                  <span>{formatINR(igstTotal)}</span>
-                </div>
-              )}
-              <div className="flex justify-between pt-1 text-sm font-bold">
-                <span>Grand Total</span>
-                <span>{formatINR(sale.grandTotalPaise)}</span>
-              </div>
               <div className="flex justify-between">
-                <span>Paid</span>
-                <span>{formatINR(sale.paidAmountPaise)}</span>
+                <span>Grand Total</span>
+                <span>{formatINR(sale.grandTotalPaise ?? 0)}</span>
               </div>
+              {(sale.roundOffPaise ?? 0) !== 0 && (
+                <div className="flex justify-between"><span>Round Off</span><span>{formatINR(sale.roundOffPaise)}</span></div>
+              )}
+              <div className="flex justify-between border-t border-slate-500 pt-1 text-sm font-extrabold">
+                <span>NET AMOUNT</span>
+                <span>{formatINR(sale.netAmountPaise ?? sale.grandTotalPaise ?? 0)}</span>
+              </div>
+              <div className="flex justify-between"><span>Paid</span><span>{formatINR(sale.paidAmountPaise ?? 0)}</span></div>
               {sale.dueAmountPaise > 0 && (
-                <div className="flex justify-between font-semibold">
-                  <span>Balance Due</span>
-                  <span>{formatINR(sale.dueAmountPaise)}</span>
-                </div>
+                <div className="flex justify-between font-semibold"><span>Balance Due</span><span>{formatINR(sale.dueAmountPaise)}</span></div>
               )}
               {paymentSummary && (
-                <p className="pt-0.5 text-[10px] text-slate-600">
-                  <b>Mode:</b> {paymentSummary}
-                </p>
+                <p className="pt-0.5 text-[9px] text-slate-600"><b>Payment Mode:</b> {paymentSummary}</p>
               )}
+              <p className="pt-1 text-[9px] font-semibold">
+                Amount in words: {amountInWords(sale.netAmountPaise ?? sale.grandTotalPaise ?? 0)}
+              </p>
               {totalSavingsPaise > 0 && !isWholesale && (
-                <p className="pt-0.5 text-center text-[10px] font-bold">
-                  You Saved {formatINR(totalSavingsPaise)} on MRP!
-                </p>
+                <p className="pt-1 text-center text-[10px] font-bold">You Saved {formatINR(totalSavingsPaise)} on MRP!</p>
               )}
             </div>
 
-            <p className="mt-2 text-center text-[10px] text-slate-600">
-              Computer-generated pharmacy memo • Verify batch &amp; expiry before leaving counter.
+            {/* Existing footer guidance retained; optional pharmacy-specific footer can override it. */}
+            <div className="print-avoid-break mt-2 grid grid-cols-2 gap-2 text-[9px]">
+              <div>
+                {footerText ? (
+                  <p className="whitespace-pre-wrap">{footerText}</p>
+                ) : (
+                  <>
+                    <p>Goods once sold are subject to applicable pharmacy return rules.</p>
+                    <p>Please check medicines, batch and expiry before leaving the counter.</p>
+                  </>
+                )}
+                <p className="mt-1 font-semibold">E. &amp; O.E.</p>
+              </div>
+              <div className="flex min-h-12 flex-col items-end justify-end text-right">
+                {(pharmacistName || isRxSale) && (
+                  <p className="mb-1">{textOrDash(pharmacistName || rx?.pharmacistName)}</p>
+                )}
+                <div className="w-32 border-t border-slate-700 pt-1 text-center">
+                  <p className="font-semibold">{pharm.legalName ? `For ${pharm.legalName}` : 'Authorised Signatory'}</p>
+                  <p>Sign of Qualified Person</p>
+                  {pharmacistRegNo && <p>Reg. No: {pharmacistRegNo}</p>}
+                </div>
+              </div>
+            </div>
+            <p className="mt-2 text-center text-[9px] text-slate-600">
+              Computer-generated pharmacy memo • {isWholesale ? 'Wholesale supply' : 'Retail sale'} • Keep this bill for reference.
             </p>
           </div>
         </div>
