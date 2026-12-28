@@ -89,7 +89,7 @@ export async function getSalesAndProfitReport(params: {
     const wd = istDate.getUTCDay();
     const hr = istDate.getUTCHours();
 
-    const wdCur = weekdayMap.get(wd) ?? { day: WEEKDAYS[wd], invoices: 0, salesPaise: 0 };
+   const wdCur = weekdayMap.get(wd) ?? { day: WEEKDAYS[wd] ?? 'Sun', invoices: 0, salesPaise: 0 };
     wdCur.invoices += 1;
     wdCur.salesPaise += s.grandTotalPaise;
     weekdayMap.set(wd, wdCur);
