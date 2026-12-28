@@ -2,39 +2,93 @@
 @tailwind components;
 @tailwind utilities;
 
-@media print {
-  body * {
-    visibility: hidden;
-  }
-  #medicore-print-root,
-  #medicore-print-root * {
-    visibility: visible;
-  }
-  #medicore-print-root {
-    position: absolute;
-    left: 0;
-    top: 0;
+@layer base {
+  html,
+  body,
+  #root {
     width: 100%;
-    margin: 0;
-    padding: 0;
-    box-shadow: none !important;
-    border: none !important;
+    max-width: 100%;
+    overflow-x: hidden;
+    -webkit-tap-highlight-color: transparent;
   }
-  .no-print {
-    display: none !important;
+
+  body {
+    font-size: 15px;
+    line-height: 1.45;
   }
+
+  button,
+  a,
+  [role='button'] {
+    min-height: 44px;
+  }
+
+  input,
+  select,
+  textarea {
+    font-size: 16px;
+  }
+}
+
+.mobile-scroll-x {
+  width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
 }
 
 .receipt-80mm {
   width: 80mm;
+  max-width: 100%;
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  font-size: 11px;
-  line-height: 1.35;
+  font-size: 12px;
+  line-height: 1.38;
 }
 
 .receipt-58mm {
   width: 58mm;
+  max-width: 100%;
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  font-size: 10px;
-  line-height: 1.3;
+  font-size: 11px;
+  line-height: 1.34;
+}
+
+@media print {
+  @page {
+    margin: 4mm;
+  }
+
+  html,
+  body {
+    height: auto !important;
+    overflow: visible !important;
+    background: #ffffff !important;
+  }
+
+  body > *:not(#medicore-print-root) {
+    display: none !important;
+  }
+
+  #medicore-print-root,
+  #medicore-print-root * {
+    visibility: visible !important;
+  }
+
+  #medicore-print-root {
+    position: static !important;
+    width: auto !important;
+    max-width: none !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    box-shadow: none !important;
+    border: none !important;
+  }
+
+  .receipt-80mm,
+  .receipt-58mm {
+    max-width: none !important;
+  }
+
+  .no-print {
+    display: none !important;
+  }
 }
