@@ -1,6 +1,17 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { formatINR, rupeesToPaise } from '@medicore/shared-utils';
-import { AlertTriangle, CheckCircle2, Printer, Search, ShieldCheck, Trash2 } from 'lucide-react';
+import {
+  AlertTriangle,
+  ArrowRightLeft,
+  CheckCircle2,
+  FlaskConical,
+  Plus,
+  Printer,
+  Search,
+  ShieldCheck,
+  Trash2,
+  X,
+} from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { useSelector } from 'react-redux';
 import { apiClient } from '../../services/api';
@@ -23,6 +34,13 @@ interface CartLine {
   scheduleFlags: string[];
   prescriptionRequired: boolean;
   requiresH1Register: boolean;
+}
+
+interface SubstituteTarget {
+  _id: string;
+  name: string;
+  genericName?: string;
+  strengthFormulation?: string;
 }
 
 function getLineDiscountPaise(line: CartLine): number {
@@ -59,6 +77,7 @@ export function RetailPosPage() {
   const [lastSale, setLastSale] = useState<any | null>(null);
   const [showPrint, setShowPrint] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [substituteTarget, setSubstituteTarget] = useState<SubstituteTarget | null>(null);
   const [checkoutKey, setCheckoutKey] = useState<string>(() => crypto.randomUUID());
   const resetKey = () => setCheckoutKey(crypto.randomUUID());
 
@@ -67,9 +86,23 @@ export function RetailPosPage() {
     queryFn: async () => (await apiClient.get('/inventory/batches')).data.data,
     enabled: Boolean(branchId),
   });
+
+  const { data: allProducts = [] } = useQuery({
+    queryKey: ['pos-catalog-products'],
+    queryFn: async () => (await apiClient.get('/catalog/products')).data.data,
+    enabled: Boolean(branchId),
+  });
+
   const { data: customers = [] } = useQuery({
     queryKey: ['customers-retail'],
     queryFn: async () => (await apiClient.get('/customers?type=RETAIL')).data.data,
+  });
+
+  const { data: substituteData, isLoading: loadingSubstitutes } = useQuery({
+    queryKey: ['salt-substitutes', branchId, substituteTarget?._id],
+    queryFn: async () =>
+      (await apiClient.get(`/catalog/products/${substituteTarget!._id}/substitutes`)).data.data,
+    enabled: Boolean(branchId && substituteTarget?._id),
   });
 
   const needsPhysicalRx = useMemo(() => cart.some((c) => c.prescriptionRequired), [cart]);
@@ -211,6 +244,17 @@ export function RetailPosPage() {
   }
 
   const now = Date.now();
+  const inStockProductIds = useMemo(() => {
+    const set = new Set<string>();
+    for (const b of batches) {
+      if (b.qtyOnHand - b.qtyReserved > 0 && new Date(b.expiryDate).getTime() > now) {
+        const pid = String(b.productId?._id ?? b.productId ?? '');
+        if (pid) set.add(pid);
+      }
+    }
+    return set;
+  }, [batches, now]);
+
   const filteredBatches = useMemo(() => {
     const q = search.trim().toLowerCase();
     return batches.filter((b: any) => {
@@ -223,14 +267,40 @@ export function RetailPosPage() {
         return false;
       }
       if (!q) return true;
+      const ingredientsStr = Array.isArray(p.activeIngredients) ? p.activeIngredients.join(' ') : '';
       return (
         String(p.name || '').toLowerCase().includes(q) ||
         String(p.genericName || '').toLowerCase().includes(q) ||
+        ingredientsStr.toLowerCase().includes(q) ||
         String(p.sku || '').toLowerCase().includes(q) ||
+        String(p.barcode || '').toLowerCase().includes(q) ||
         String(b.batchNumber || '').toLowerCase().includes(q)
       );
     });
   }, [batches, search, now]);
+
+  // Show out-of-stock matching catalog medicines when searching, so cashier can click "Find Same Salt" in 1 tap
+  const outOfStockMatches = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (q.length < 2) return [];
+    return (allProducts as any[])
+      .filter((p) => {
+        if (!p.isActive || !p.regulatoryVerified) return false;
+        if (['PROHIBITED_BANNED_WITHDRAWN', 'SCHEDULE_X', 'NDPS_CONTROLLED', 'UNKNOWN'].includes(p.classification)) {
+          return false;
+        }
+        if (inStockProductIds.has(String(p._id))) return false;
+        const ingredientsStr = Array.isArray(p.activeIngredients) ? p.activeIngredients.join(' ') : '';
+        return (
+          String(p.name || '').toLowerCase().includes(q) ||
+          String(p.genericName || '').toLowerCase().includes(q) ||
+          ingredientsStr.toLowerCase().includes(q) ||
+          String(p.sku || '').toLowerCase().includes(q) ||
+          String(p.barcode || '').toLowerCase().includes(q)
+        );
+      })
+      .slice(0, 6);
+  }, [allProducts, search, inStockProductIds]);
 
   const missingCustomer = !selectedCustomerId && (!customerName.trim() || !customerPhone.trim());
   const missingRxFields =
@@ -244,7 +314,7 @@ export function RetailPosPage() {
           <div>
             <h1 className="text-2xl font-bold text-slate-900">Retail POS Counter</h1>
             <p className="text-xs text-slate-500">
-              Direct billing for non-prescription items; physical Rx + pharmacist check only for Schedule H/H1.
+              Direct billing for non-prescription items; physical Rx + pharmacist check for Schedule H/H1; 1-click Same Salt substitutes.
             </p>
           </div>
           {lastSale && (
@@ -261,7 +331,7 @@ export function RetailPosPage() {
           <input
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Scan barcode or search medicine name, generic, SKU, batch..."
+            placeholder="Scan barcode or search medicine name, salt/generic, SKU, batch..."
             className="w-full rounded-xl border bg-white py-2 pl-9 pr-4 text-sm"
           />
         </div>
@@ -271,19 +341,77 @@ export function RetailPosPage() {
             <span>{errorMsg}</span>
           </div>
         )}
+
+        {/* Out-of-Stock Search Matches with 1-Click Same Salt Finder */}
+        {outOfStockMatches.length > 0 && (
+          <div className="space-y-2 rounded-2xl border border-amber-200 bg-amber-50/70 p-3.5">
+            <div className="flex items-center gap-1.5 text-xs font-bold text-amber-900">
+              <FlaskConical className="h-4 w-4 text-amber-700" />
+              Out of Stock in this Branch — Find Same Salt / Generic Substitute:
+            </div>
+            <div className="grid gap-2 sm:grid-cols-2">
+              {outOfStockMatches.map((p: any) => (
+                <div
+                  key={p._id}
+                  className="flex items-center justify-between gap-2 rounded-xl border border-amber-200 bg-white px-3 py-2.5"
+                >
+                  <div className="min-w-0">
+                    <p className="truncate text-sm font-semibold text-slate-900">{p.name}</p>
+                    <p className="truncate text-[11px] text-slate-500">
+                      {p.genericName || (p.activeIngredients ?? []).join(' + ') || 'Salt not set'}
+                      {p.strengthFormulation ? ` • ${p.strengthFormulation}` : ''}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setSubstituteTarget({
+                        _id: String(p._id),
+                        name: p.name,
+                        genericName: p.genericName,
+                        strengthFormulation: p.strengthFormulation,
+                      })
+                    }
+                    className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-amber-600 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-amber-700"
+                  >
+                    <ArrowRightLeft className="h-3.5 w-3.5" /> Same Salt
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
         <div className="grid gap-3 sm:grid-cols-2">
           {filteredBatches.map((b: any) => {
             const p = b.productId ?? {};
             const flags: string[] = p.scheduleFlags ?? ['OTC'];
             const isRx = Boolean(p.prescriptionRequired) || flags.includes('H') || flags.includes('H1');
+            const saltDisplay = p.genericName || (Array.isArray(p.activeIngredients) ? p.activeIngredients.join(' + ') : '');
             return (
-              <button
+              <div
                 key={b._id}
+                role="button"
+                tabIndex={0}
                 onClick={() => addToCart(b)}
-                className="rounded-xl border bg-white p-4 text-left hover:border-emerald-500"
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    addToCart(b);
+                  }
+                }}
+                className="cursor-pointer rounded-xl border bg-white p-4 text-left transition hover:border-emerald-500"
               >
                 <div className="flex items-start justify-between gap-2">
-                  <p className="font-semibold text-slate-900">{p.name}</p>
+                  <div className="min-w-0">
+                    <p className="truncate font-semibold text-slate-900">{p.name}</p>
+                    {saltDisplay && (
+                      <p className="truncate text-[11px] text-slate-500">
+                        {saltDisplay}
+                        {p.strengthFormulation ? ` • ${p.strengthFormulation}` : ''}
+                      </p>
+                    )}
+                  </div>
                   <span
                     className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-bold ${
                       isRx ? 'bg-amber-100 text-amber-800' : 'bg-emerald-100 text-emerald-700'
@@ -296,8 +424,28 @@ export function RetailPosPage() {
                   Batch: {b.batchNumber} • Exp: {new Date(b.expiryDate).toLocaleDateString('en-IN')} • Avail:{' '}
                   {b.qtyOnHand - b.qtyReserved}
                 </p>
-                <p className="mt-2 font-bold text-emerald-700">{formatINR(b.retailPricePaise)}</p>
-              </button>
+                <div className="mt-2 flex items-center justify-between gap-2">
+                  <p className="font-bold text-emerald-700">{formatINR(b.retailPricePaise)}</p>
+                  {saltDisplay && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setSubstituteTarget({
+                          _id: String(p._id),
+                          name: p.name,
+                          genericName: p.genericName,
+                          strengthFormulation: p.strengthFormulation,
+                        });
+                      }}
+                      className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-[11px] font-semibold text-slate-700 hover:border-emerald-500 hover:bg-emerald-50 hover:text-emerald-700"
+                      title="Find same salt / generic alternatives"
+                    >
+                      <ArrowRightLeft className="h-3 w-3" /> Same Salt
+                    </button>
+                  )}
+                </div>
+              </div>
             );
           })}
         </div>
@@ -317,7 +465,7 @@ export function RetailPosPage() {
               }}
               className="max-w-[160px] rounded border bg-white px-2 py-0.5 text-xs"
             >
-              <option value="">Enter Name & Mobile</option>
+              <option value="">Enter Name &amp; Mobile</option>
               {customers.map((c: any) => (
                 <option key={c._id} value={c._id}>
                   {c.name} ({c.phoneNormalized})
@@ -623,6 +771,150 @@ export function RetailPosPage() {
           </button>
         </div>
       </div>
+
+      {/* 1-CLICK SALT / GENERIC SUBSTITUTE FINDER MODAL */}
+      {substituteTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4">
+          <div className="flex max-h-[88vh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl bg-white shadow-xl">
+            <div className="flex items-start justify-between gap-3 border-b px-5 py-4">
+              <div>
+                <h2 className="flex items-center gap-2 text-base font-bold text-slate-900">
+                  <FlaskConical className="h-4 w-4 text-emerald-600" />
+                  Same Salt / Generic Substitutes for {substituteTarget.name}
+                </h2>
+                <p className="mt-0.5 text-xs text-slate-500">
+                  Composition:{' '}
+                  <b className="text-slate-700">
+                    {substituteData?.sourceProduct?.genericName ||
+                      substituteTarget.genericName ||
+                      (substituteData?.saltTokens ?? []).join(' + ') ||
+                      'Not specified in Catalog'}
+                  </b>
+                  {(substituteData?.sourceProduct?.strengthFormulation || substituteTarget.strengthFormulation) && (
+                    <>
+                      {' '}
+                      • Strength:{' '}
+                      <b>{substituteData?.sourceProduct?.strengthFormulation || substituteTarget.strengthFormulation}</b>
+                    </>
+                  )}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSubstituteTarget(null)}
+                className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-5">
+              {loadingSubstitutes ? (
+                <p className="py-8 text-center text-xs text-slate-500">
+                  Searching same-composition medicines with live branch stock &amp; margin...
+                </p>
+              ) : (substituteData?.saltTokens ?? []).length === 0 && !substituteData?.sourceProduct?.genericName ? (
+                <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-xs text-amber-900">
+                  No generic / salt composition is saved for <b>{substituteTarget.name}</b>. Add its{' '}
+                  <b>Generic Name</b> or <b>Active Ingredients</b> in the Catalog to enable instant substitute matching.
+                </div>
+              ) : (substituteData?.substitutes ?? []).length === 0 ? (
+                <p className="py-8 text-center text-xs text-slate-500">
+                  No other medicine with matching salt composition found in your catalog yet.
+                </p>
+              ) : (
+                <div className="space-y-2.5">
+                  <p className="text-[11px] text-slate-500">
+                    Sorted by: In-Stock → Exact Salt &amp; Strength → Highest Est. Margin %. Pharmacist must verify equivalence before dispensing.
+                  </p>
+                  {(substituteData?.substitutes ?? []).map((sub: any) => (
+                    <div
+                      key={sub.productId}
+                      className={`flex flex-col gap-3 rounded-xl border p-3.5 sm:flex-row sm:items-center sm:justify-between ${
+                        sub.inStock ? 'border-slate-200 bg-white hover:border-emerald-400' : 'border-slate-100 bg-slate-50 opacity-75'
+                      }`}
+                    >
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-bold text-slate-900">{sub.name}</span>
+                          <span
+                            className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                              sub.matchType === 'EXACT_COMPOSITION' && sub.exactStrengthMatch
+                                ? 'bg-emerald-100 text-emerald-800'
+                                : sub.matchType === 'EXACT_COMPOSITION'
+                                  ? 'bg-teal-100 text-teal-800'
+                                  : 'bg-amber-100 text-amber-800'
+                            }`}
+                          >
+                            {sub.matchType === 'EXACT_COMPOSITION' && sub.exactStrengthMatch
+                              ? 'Exact Salt + Strength'
+                              : sub.matchType === 'EXACT_COMPOSITION'
+                                ? 'Exact Salt'
+                                : 'Partial Salt Match'}
+                          </span>
+                          <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-700">
+                            {(sub.scheduleFlags ?? ['OTC']).join('/')}
+                          </span>
+                        </div>
+                        <p className="text-xs text-slate-600">
+                          {sub.genericName || (sub.matchedSalts ?? []).join(' + ')}
+                          {sub.strengthFormulation ? ` • ${sub.strengthFormulation}` : ''}
+                          {sub.manufacturer ? ` • ${sub.manufacturer}` : ''}
+                        </p>
+                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-500">
+                          {sub.inStock && sub.recommendedBatch ? (
+                            <>
+                              <span className="font-semibold text-emerald-700">Stock: {sub.totalAvailable} avail</span>
+                              <span>Batch: {sub.recommendedBatch.batchNumber}</span>
+                              <span>Exp: {new Date(sub.recommendedBatch.expiryDate).toLocaleDateString('en-IN')}</span>
+                            </>
+                          ) : (
+                            <span className="font-semibold text-rose-600">Out of stock</span>
+                          )}
+                          <span className="font-semibold text-indigo-700">
+                            Est. Margin: {sub.estimatedMarginPercent}% ({formatINR(sub.estimatedMarginPaise)})
+                          </span>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center justify-between gap-3 sm:flex-col sm:items-end">
+                        <div className="text-right">
+                          <p className="text-sm font-bold text-slate-900">{formatINR(sub.retailPricePaise)}</p>
+                          {sub.priceDiffPaise !== 0 && (
+                            <p
+                              className={`text-[10px] font-semibold ${
+                                sub.priceDiffPaise < 0 ? 'text-emerald-700' : 'text-slate-500'
+                              }`}
+                            >
+                              {sub.priceDiffPaise < 0
+                                ? `${formatINR(Math.abs(sub.priceDiffPaise))} cheaper`
+                                : `+${formatINR(sub.priceDiffPaise)} vs orig.`}
+                            </p>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          disabled={!sub.inStock || !sub.recommendedBatch}
+                          onClick={() => {
+                            if (sub.recommendedBatch) {
+                              addToCart(sub.recommendedBatch);
+                              setSubstituteTarget(null);
+                            }
+                          }}
+                          className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:bg-slate-300"
+                        >
+                          <Plus className="h-3.5 w-3.5" /> Add to Bill
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
       {showPrint && lastSale && <InvoicePrintModal sale={lastSale} onClose={() => setShowPrint(false)} />}
     </div>
   );
