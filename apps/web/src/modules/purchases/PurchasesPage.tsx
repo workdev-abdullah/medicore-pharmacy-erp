@@ -2,16 +2,23 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { formatINR, rupeesToPaise } from '@medicore/shared-utils';
 import {
   AlertTriangle,
+  ArrowRight,
   Building2,
+  Check,
   CheckCircle2,
+  Copy,
+  Download,
+  MessageCircle,
   PackagePlus,
   Plus,
   RotateCcw,
+  Search,
+  ShoppingCart,
   Trash2,
   Truck,
   X,
 } from 'lucide-react';
-import { type FormEvent, useState } from 'react';
+import { type FormEvent, useMemo, useState } from 'react';
 import { useSelector } from 'react-redux';
 import { apiClient } from '../../services/api';
 import type { RootState } from '../../store';
@@ -42,11 +49,34 @@ function makeEmptyRow(): GrnRow {
   };
 }
 
+function normalizeWhatsAppPhone(phone: string): string {
+  const digits = String(phone || '').replace(/\D/g, '');
+  if (!digits) return '';
+  if (digits.length === 10) return `91${digits}`;
+  if (digits.length === 11 && digits.startsWith('0')) return `91${digits.slice(1)}`;
+  return digits;
+}
+
+function downloadCsv(filename: string, headers: string[], rows: Array<Array<string | number>>) {
+  const escape = (val: string | number) => {
+    const str = String(val ?? '');
+    return /[",\n]/.test(str) ? `"${str.replace(/"/g, '""')}"` : str;
+  };
+  const csv = [headers.map(escape).join(','), ...rows.map((r) => r.map(escape).join(','))].join('\n');
+  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
 export function PurchasesPage() {
   const qc = useQueryClient();
   const branchId = useSelector((s: RootState) => s.auth.activeBranchId);
 
-  const [tab, setTab] = useState<'grn' | 'history' | 'suppliers'>('grn');
+  const [tab, setTab] = useState<'grn' | 'reorder' | 'history' | 'suppliers'>('grn');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
 
@@ -59,6 +89,14 @@ export function PurchasesPage() {
   const [rows, setRows] = useState<GrnRow[]>([makeEmptyRow()]);
   const [grnKey, setGrnKey] = useState<string>(() => crypto.randomUUID());
   const resetGrnKey = () => setGrnKey(crypto.randomUUID());
+
+  // Smart Auto-Reorder state
+  const [reorderSupplierId, setReorderSupplierId] = useState('');
+  const [reorderFilter, setReorderFilter] = useState<'ALL' | 'OUT_OF_STOCK' | 'LOW_STOCK' | 'FAST_MOVING'>('ALL');
+  const [reorderSearch, setReorderSearch] = useState('');
+  const [selectedReorderIds, setSelectedReorderIds] = useState<Record<string, boolean>>({});
+  const [orderQtyMap, setOrderQtyMap] = useState<Record<string, number>>({});
+  const [poCopied, setPoCopied] = useState(false);
 
   // Add Supplier state
   const [supName, setSupName] = useState('');
@@ -86,10 +124,159 @@ export function PurchasesPage() {
     enabled: Boolean(branchId),
   });
 
+  const { data: reorderSuggestions = [], isLoading: loadingReorder } = useQuery({
+    queryKey: ['reorder-suggestions', branchId],
+    queryFn: async () => (await apiClient.get('/purchases/reorder-suggestions')).data.data,
+    enabled: Boolean(branchId),
+  });
+
   const { data: products = [] } = useQuery({
     queryKey: ['products'],
     queryFn: async () => (await apiClient.get('/catalog/products')).data.data,
   });
+
+  const filteredReorder = useMemo(() => {
+    const q = reorderSearch.trim().toLowerCase();
+    return (reorderSuggestions as any[]).filter((item) => {
+      if (reorderFilter !== 'ALL' && item.priority !== reorderFilter) return false;
+      if (!q) return true;
+      return (
+        String(item.name || '').toLowerCase().includes(q) ||
+        String(item.sku || '').toLowerCase().includes(q) ||
+        String(item.lastSupplierName || '').toLowerCase().includes(q)
+      );
+    });
+  }, [reorderSuggestions, reorderFilter, reorderSearch]);
+
+  const selectedReorderItems = useMemo(() => {
+    return (reorderSuggestions as any[])
+      .filter((item) => Boolean(selectedReorderIds[item.productId]))
+      .map((item) => ({
+        ...item,
+        orderQty: Math.max(1, orderQtyMap[item.productId] ?? item.suggestedQty ?? 10),
+      }));
+  }, [reorderSuggestions, selectedReorderIds, orderQtyMap]);
+
+  const selectedEstimatedTotalPaise = selectedReorderItems.reduce(
+    (sum, item) => sum + item.orderQty * (item.estimatedUnitCostPaise ?? 0),
+    0,
+  );
+
+  const selectedReorderSupplier = useMemo(
+    () => (suppliers as any[]).find((s) => s._id === reorderSupplierId) ?? null,
+    [suppliers, reorderSupplierId],
+  );
+
+  function toggleReorderSelect(productId: string, defaultQty: number) {
+    setSelectedReorderIds((prev) => ({ ...prev, [productId]: !prev[productId] }));
+    setOrderQtyMap((prev) => (prev[productId] ? prev : { ...prev, [productId]: defaultQty }));
+  }
+
+  function selectAllFilteredReorder(select: boolean) {
+    setSelectedReorderIds((prev) => {
+      const next = { ...prev };
+      for (const item of filteredReorder) next[item.productId] = select;
+      return next;
+    });
+    if (select) {
+      setOrderQtyMap((prev) => {
+        const next = { ...prev };
+        for (const item of filteredReorder) {
+          if (!next[item.productId]) next[item.productId] = item.suggestedQty ?? 10;
+        }
+        return next;
+      });
+    }
+  }
+
+  function buildSupplierOrderText(): string {
+    const today = new Date().toLocaleDateString('en-IN', { day: '2-digit', month: '2-digit', year: 'numeric' });
+    const lines: string[] = [];
+    lines.push('*PURCHASE ORDER REQUEST*');
+    if (selectedReorderSupplier?.name) {
+      lines.push(`To: ${selectedReorderSupplier.name}`);
+    }
+    lines.push(`Date: ${today}`);
+    lines.push('------------------------');
+    selectedReorderItems.forEach((item, idx) => {
+      const pack = item.packSize ? ` (${item.packSize})` : '';
+      lines.push(`${idx + 1}. ${item.name}${pack} — *Qty: ${item.orderQty}*`);
+    });
+    lines.push('------------------------');
+    lines.push(`Total Items: ${selectedReorderItems.length}`);
+    if (selectedEstimatedTotalPaise > 0) {
+      lines.push(`Est. Value: ~${formatINR(selectedEstimatedTotalPaise)}`);
+    }
+    lines.push('Please confirm availability & dispatch time. Thank you!');
+    return lines.join('\n');
+  }
+
+  function handleSendWhatsAppPo() {
+    if (selectedReorderItems.length === 0) return;
+    const text = buildSupplierOrderText();
+    const intlPhone = normalizeWhatsAppPhone(selectedReorderSupplier?.phone ?? '');
+    const url = intlPhone
+      ? `https://wa.me/${intlPhone}?text=${encodeURIComponent(text)}`
+      : `https://wa.me/?text=${encodeURIComponent(text)}`;
+    window.open(url, '_blank', 'noopener,noreferrer');
+  }
+
+  async function handleCopyPoText() {
+    if (selectedReorderItems.length === 0) return;
+    try {
+      await navigator.clipboard.writeText(buildSupplierOrderText());
+      setPoCopied(true);
+      setTimeout(() => setPoCopied(false), 2000);
+    } catch {
+      // Ignore clipboard failure
+    }
+  }
+
+  function handleDownloadPoCsv() {
+    if (selectedReorderItems.length === 0) return;
+    const rowsCsv = selectedReorderItems.map((item) => [
+      item.name,
+      item.sku || '',
+      item.onHand,
+      item.sold30d,
+      item.orderQty,
+      ((item.estimatedUnitCostPaise ?? 0) / 100).toFixed(2),
+      ((item.orderQty * (item.estimatedUnitCostPaise ?? 0)) / 100).toFixed(2),
+      item.lastSupplierName || '',
+    ]);
+    downloadCsv(
+      `medicore-purchase-order-${new Date().toISOString().slice(0, 10)}.csv`,
+      ['Medicine', 'SKU', 'Current Stock', 'Sold (30d)', 'Order Qty', 'Est. Unit Cost (INR)', 'Est. Line Total (INR)', 'Last Supplier'],
+      rowsCsv,
+    );
+  }
+
+  function handleLoadSelectedIntoGrn() {
+    if (selectedReorderItems.length === 0) return;
+    const mappedRows: GrnRow[] = selectedReorderItems.map((item) => {
+      const prod = (products as any[]).find((p) => String(p._id) === String(item.productId));
+      const mrpPaise = prod?.mrpPaise ?? item.mrpPaise ?? 0;
+      const costPaise = item.estimatedUnitCostPaise ?? Math.round((prod?.defaultWholesalePricePaise ?? mrpPaise) * 0.85);
+      return {
+        rowId: crypto.randomUUID(),
+        productId: item.productId,
+        batchNumber: '',
+        expiryDate: '2028-12-31',
+        quantity: String(item.orderQty),
+        unitCostRupees: costPaise > 0 ? (costPaise / 100).toFixed(2) : '',
+        mrpRupees: mrpPaise > 0 ? (mrpPaise / 100).toFixed(2) : '',
+        retailPriceRupees: prod?.defaultRetailPricePaise ? String(prod.defaultRetailPricePaise / 100) : '',
+        wholesalePriceRupees: prod?.defaultWholesalePricePaise ? String(prod.defaultWholesalePricePaise / 100) : '',
+      };
+    });
+
+    if (reorderSupplierId) setSupplierId(reorderSupplierId);
+    setRows(mappedRows);
+    resetGrnKey();
+    setErrorMsg(null);
+    setSuccessMsg(`Loaded ${mappedRows.length} reorder items into the GRN form. Enter supplier invoice no. & batch numbers to receive stock.`);
+    setTab('grn');
+  }
 
   const grnTotalPaise = rows.reduce((sum, r) => {
     const qty = Math.max(0, Math.floor(Number(r.quantity) || 0));
@@ -186,6 +373,7 @@ export function PurchasesPage() {
       qc.invalidateQueries({ queryKey: ['suppliers'] });
       qc.invalidateQueries({ queryKey: ['batches'] });
       qc.invalidateQueries({ queryKey: ['alerts'] });
+      qc.invalidateQueries({ queryKey: ['reorder-suggestions'] });
     },
     onError: (err: any) => {
       setSuccessMsg(null);
@@ -263,6 +451,7 @@ export function PurchasesPage() {
       qc.invalidateQueries({ queryKey: ['suppliers'] });
       qc.invalidateQueries({ queryKey: ['batches'] });
       qc.invalidateQueries({ queryKey: ['alerts'] });
+      qc.invalidateQueries({ queryKey: ['reorder-suggestions'] });
     },
     onError: (err: any) => {
       setSuccessMsg(null);
@@ -288,17 +477,35 @@ export function PurchasesPage() {
             <Truck className="h-6 w-6 text-emerald-600" /> Purchases (GRN) &amp; Suppliers
           </h1>
           <p className="text-xs text-slate-500">
-            Record distributor purchase bills into FEFO batch stock, manage suppliers, and issue purchase return Debit Notes.
+            Record distributor purchase bills into FEFO batch stock, generate Smart Reorder WhatsApp POs, and issue Debit Notes.
           </p>
         </div>
 
-        <div className="flex rounded-xl border bg-white p-1 text-xs font-semibold">
+        <div className="flex flex-wrap rounded-xl border bg-white p-1 text-xs font-semibold">
           <button
             type="button"
             onClick={() => setTab('grn')}
             className={`rounded-lg px-3 py-1.5 ${tab === 'grn' ? 'bg-emerald-600 text-white' : 'text-slate-600'}`}
           >
             + Receive Purchase (GRN)
+          </button>
+          <button
+            type="button"
+            onClick={() => setTab('reorder')}
+            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 ${
+              tab === 'reorder' ? 'bg-amber-600 text-white' : 'text-slate-600'
+            }`}
+          >
+            <ShoppingCart className="h-3.5 w-3.5" /> Smart Reorder
+            {reorderSuggestions.length > 0 && (
+              <span
+                className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold ${
+                  tab === 'reorder' ? 'bg-white text-amber-700' : 'bg-amber-100 text-amber-800'
+                }`}
+              >
+                {reorderSuggestions.length}
+              </span>
+            )}
           </button>
           <button
             type="button"
@@ -627,7 +834,216 @@ export function PurchasesPage() {
         </form>
       )}
 
-      {/* TAB 2: PURCHASE HISTORY + DEBIT NOTE RETURN */}
+      {/* TAB 2: SMART AUTO-REORDER + SUPPLIER WHATSAPP ORDER */}
+      {tab === 'reorder' && (
+        <div className="space-y-4">
+          {/* Action & Supplier Toolbar */}
+          <div className="flex flex-col gap-3 rounded-2xl border bg-white p-4 lg:flex-row lg:items-center lg:justify-between">
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                value={reorderSupplierId}
+                onChange={(e) => setReorderSupplierId(e.target.value)}
+                className="rounded-lg border bg-white px-3 py-1.5 text-xs font-medium text-slate-800"
+              >
+                <option value="">Select Distributor for WhatsApp PO (Optional)</option>
+                {suppliers.map((s: any) => (
+                  <option key={s._id} value={s._id}>
+                    {s.name} ({s.phone})
+                  </option>
+                ))}
+              </select>
+
+              <div className="relative">
+                <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-slate-400" />
+                <input
+                  value={reorderSearch}
+                  onChange={(e) => setReorderSearch(e.target.value)}
+                  placeholder="Search medicine or supplier..."
+                  className="w-52 rounded-lg border py-1.5 pl-8 pr-3 text-xs"
+                />
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(['ALL', 'OUT_OF_STOCK', 'LOW_STOCK', 'FAST_MOVING'] as const).map((f) => (
+                <button
+                  key={f}
+                  type="button"
+                  onClick={() => setReorderFilter(f)}
+                  className={`rounded-lg px-2.5 py-1 text-xs font-semibold ${
+                    reorderFilter === f
+                      ? 'bg-slate-900 text-white'
+                      : 'border border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                  }`}
+                >
+                  {f === 'ALL'
+                    ? 'All'
+                    : f === 'OUT_OF_STOCK'
+                      ? 'Out of Stock'
+                      : f === 'LOW_STOCK'
+                        ? 'Low Stock'
+                        : 'Fast Moving'}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Sticky Selection & Dispatch Bar */}
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-emerald-200 bg-emerald-50/70 p-4">
+            <div className="text-xs">
+              <span className="font-bold text-emerald-950">
+                {selectedReorderItems.length} medicine{selectedReorderItems.length === 1 ? '' : 's'} selected
+              </span>
+              <span className="mx-2 text-emerald-400">•</span>
+              <span className="text-emerald-800">
+                Est. PO Value: <b>{formatINR(selectedEstimatedTotalPaise)}</b>
+              </span>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={handleSendWhatsAppPo}
+                disabled={selectedReorderItems.length === 0}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-green-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-green-700 disabled:opacity-50"
+              >
+                <MessageCircle className="h-3.5 w-3.5" />
+                {selectedReorderSupplier ? `WhatsApp ${selectedReorderSupplier.name}` : 'Send WhatsApp PO'}
+              </button>
+              <button
+                type="button"
+                onClick={handleCopyPoText}
+                disabled={selectedReorderItems.length === 0}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+              >
+                {poCopied ? <Check className="h-3.5 w-3.5 text-emerald-600" /> : <Copy className="h-3.5 w-3.5" />}
+                {poCopied ? 'Copied' : 'Copy PO'}
+              </button>
+              <button
+                type="button"
+                onClick={handleDownloadPoCsv}
+                disabled={selectedReorderItems.length === 0}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+              >
+                <Download className="h-3.5 w-3.5" /> CSV
+              </button>
+              <button
+                type="button"
+                onClick={handleLoadSelectedIntoGrn}
+                disabled={selectedReorderItems.length === 0}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 px-3 py-1.5 text-xs font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
+              >
+                Load into GRN <ArrowRight className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          </div>
+
+          {/* Suggestions Table */}
+          <div className="overflow-x-auto rounded-xl border bg-white">
+            <table className="w-full text-left text-xs">
+              <thead className="bg-slate-50 uppercase text-slate-500">
+                <tr>
+                  <th className="w-10 p-3 text-center">
+                    <input
+                      type="checkbox"
+                      checked={
+                        filteredReorder.length > 0 &&
+                        filteredReorder.every((it) => Boolean(selectedReorderIds[it.productId]))
+                      }
+                      onChange={(e) => selectAllFilteredReorder(e.target.checked)}
+                      aria-label="Select all reorder items"
+                    />
+                  </th>
+                  <th className="p-3">Medicine / Last Supplier</th>
+                  <th className="p-3">Status</th>
+                  <th className="p-3 text-right">Usable Stock</th>
+                  <th className="p-3 text-right">Sold (30d)</th>
+                  <th className="p-3 text-center">Order Qty</th>
+                  <th className="p-3 text-right">Est. Cost</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y">
+                {loadingReorder ? (
+                  <tr>
+                    <td colSpan={7} className="p-6 text-center text-slate-400">
+                      Calculating low-stock &amp; fast-moving reorder list...
+                    </td>
+                  </tr>
+                ) : filteredReorder.length === 0 ? (
+                  <tr>
+                    <td colSpan={7} className="p-6 text-center text-emerald-700">
+                      All medicines have healthy stock levels right now!
+                    </td>
+                  </tr>
+                ) : (
+                  filteredReorder.map((item: any) => {
+                    const isChecked = Boolean(selectedReorderIds[item.productId]);
+                    const qty = orderQtyMap[item.productId] ?? item.suggestedQty ?? 10;
+                    return (
+                      <tr key={item.productId} className={isChecked ? 'bg-emerald-50/40' : 'hover:bg-slate-50/60'}>
+                        <td className="p-3 text-center">
+                          <input
+                            type="checkbox"
+                            checked={isChecked}
+                            onChange={() => toggleReorderSelect(item.productId, item.suggestedQty ?? 10)}
+                          />
+                        </td>
+                        <td className="p-3">
+                          <p className="font-semibold text-slate-900">{item.name}</p>
+                          <p className="text-[11px] text-slate-500">
+                            {item.sku ? `SKU: ${item.sku}` : ''}
+                            {item.lastSupplierName ? ` • Last: ${item.lastSupplierName}` : ''}
+                          </p>
+                        </td>
+                        <td className="p-3">
+                          <span
+                            className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                              item.priority === 'OUT_OF_STOCK'
+                                ? 'bg-rose-100 text-rose-800'
+                                : item.priority === 'LOW_STOCK'
+                                  ? 'bg-amber-100 text-amber-800'
+                                  : 'bg-blue-100 text-blue-800'
+                            }`}
+                          >
+                            {item.priority === 'OUT_OF_STOCK'
+                              ? 'OUT OF STOCK'
+                              : item.priority === 'LOW_STOCK'
+                                ? 'LOW STOCK'
+                                : `FAST (${item.daysOfCover}d left)`}
+                          </span>
+                        </td>
+                        <td className="p-3 text-right">
+                          <span className="font-bold text-slate-900">{item.onHand}</span>
+                          <span className="text-[11px] text-slate-400"> / min {item.reorderLevel}</span>
+                        </td>
+                        <td className="p-3 text-right font-medium text-slate-700">{item.sold30d}</td>
+                        <td className="p-3 text-center">
+                          <input
+                            type="number"
+                            min={1}
+                            value={qty}
+                            onChange={(e) => {
+                              const v = Math.max(1, Math.floor(Number(e.target.value) || 1));
+                              setOrderQtyMap((prev) => ({ ...prev, [item.productId]: v }));
+                              setSelectedReorderIds((prev) => ({ ...prev, [item.productId]: true }));
+                            }}
+                            className="w-20 rounded border bg-white px-2 py-1 text-center font-bold text-slate-900"
+                          />
+                        </td>
+                        <td className="p-3 text-right font-semibold text-slate-800">
+                          {formatINR(qty * (item.estimatedUnitCostPaise ?? 0))}
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 3: PURCHASE HISTORY + DEBIT NOTE RETURN */}
       {tab === 'history' && (
         <div className="overflow-x-auto rounded-xl border bg-white">
           <table className="w-full text-left text-sm">
@@ -696,7 +1112,7 @@ export function PurchasesPage() {
         </div>
       )}
 
-      {/* TAB 3: SUPPLIERS DIRECTORY + ADD NEW SUPPLIER */}
+      {/* TAB 4: SUPPLIERS DIRECTORY + ADD NEW SUPPLIER */}
       {tab === 'suppliers' && (
         <div className="grid gap-6 lg:grid-cols-3">
           <form onSubmit={onSupplierSubmit} className="space-y-3 rounded-2xl border bg-white p-5">

@@ -6,12 +6,14 @@ import { AppError } from '../../shared/errors/AppError.js';
 import { executeIdempotentTransaction } from '../../shared/idempotency.js';
 import { enqueueOutboxEvent } from '../../shared/outbox.js';
 import { findActiveProductForOrg } from '../catalog/catalog.queries.js';
+import { ProductModel } from '../catalog/product.model.js';
 import { recordPaymentAndAllocation } from '../finance/finance.service.js';
 import { receivePurchaseBatch } from '../inventory/inventory.service.js';
 import { allocateInvoiceNumber } from '../../shared/invoiceNumber.service.js';
 import { InventoryBatchModel } from '../inventory/batch.model.js';
 import { InventoryMovementModel } from '../inventory/movement.model.js';
 import { getActiveOrgAndBranch } from '../org/org.queries.js';
+import { SaleModel } from '../sales/sale.models.js';
 import { PurchaseModel, PurchaseReturnModel, SupplierBranchBalanceModel, SupplierModel } from './purchase.models.js';
 import { adjustSupplierBalances, findSupplierForOrg } from './purchase.queries.js';
 
@@ -46,6 +48,134 @@ purchasesRouter.post(
     } catch (err) { next(err); }
   }
 );
+
+purchasesRouter.get('/reorder-suggestions', authenticate, requireBranchAccess, requirePermission('purchase.view'), async (req, res, next) => {
+  try {
+    const now = new Date();
+    const thirtyDaysAgo = new Date(now.getTime() - 30 * 86400000);
+    const orgId = req.auth!.organizationId;
+    const branchId = req.branchId!;
+
+    const [products, batches, recentSales, recentPurchases] = await Promise.all([
+      ProductModel.find({ organizationId: orgId, isActive: true }).lean(),
+      InventoryBatchModel.find({ organizationId: orgId, branchId }).lean(),
+      SaleModel.find({
+        organizationId: orgId,
+        branchId,
+        status: 'COMPLETED',
+        createdAt: { $gte: thirtyDaysAgo },
+      })
+        .select('items')
+        .lean(),
+      PurchaseModel.find({ organizationId: orgId, branchId })
+        .sort({ createdAt: -1 })
+        .limit(200)
+        .populate('supplierId', 'name phone')
+        .lean(),
+    ]);
+
+    const usableStockMap = new Map<string, number>();
+    for (const b of batches) {
+      const pid = String(b.productId);
+      const isNotExpired = !b.expiryDate || new Date(b.expiryDate) > now;
+      if (isNotExpired && b.qtyOnHand > 0) {
+        usableStockMap.set(pid, (usableStockMap.get(pid) ?? 0) + b.qtyOnHand);
+      }
+    }
+
+    const sold30dMap = new Map<string, number>();
+    for (const s of recentSales) {
+      for (const it of s.items ?? []) {
+        const pid = String(it.productId);
+        sold30dMap.set(pid, (sold30dMap.get(pid) ?? 0) + Number(it.quantity ?? 0));
+      }
+    }
+
+    const lastPurchaseMap = new Map<
+      string,
+      { supplierId: string; supplierName: string; supplierPhone: string; lastUnitCostPaise: number }
+    >();
+    for (const p of recentPurchases) {
+      const sup = p.supplierId as any;
+      const supId = sup?._id ? String(sup._id) : String(p.supplierId ?? '');
+      const supName = String(sup?.name ?? '');
+      const supPhone = String(sup?.phone ?? '');
+      for (const it of p.items ?? []) {
+        const pid = String(it.productId);
+        if (!lastPurchaseMap.has(pid)) {
+          lastPurchaseMap.set(pid, {
+            supplierId: supId,
+            supplierName: supName,
+            supplierPhone: supPhone,
+            lastUnitCostPaise: Number(it.unitCostPaise ?? 0),
+          });
+        }
+      }
+    }
+
+    const priorityRank: Record<string, number> = {
+      OUT_OF_STOCK: 0,
+      LOW_STOCK: 1,
+      FAST_MOVING: 2,
+    };
+
+    const suggestions = [];
+    for (const prod of products as any[]) {
+      const pid = String(prod._id);
+      const onHand = usableStockMap.get(pid) ?? 0;
+      const reorderLevel = Number(prod.reorderLevel ?? 10);
+      const sold30d = sold30dMap.get(pid) ?? 0;
+      const dailyAvg = sold30d / 30;
+      const daysOfCover = dailyAvg > 0 ? Math.floor(onHand / dailyAvg) : null;
+
+      let priority: 'OUT_OF_STOCK' | 'LOW_STOCK' | 'FAST_MOVING' | null = null;
+      if (onHand <= 0 && (reorderLevel > 0 || sold30d > 0)) {
+        priority = 'OUT_OF_STOCK';
+      } else if (onHand <= reorderLevel) {
+        priority = 'LOW_STOCK';
+      } else if (sold30d > 0 && daysOfCover !== null && daysOfCover <= 14) {
+        priority = 'FAST_MOVING';
+      }
+
+      if (!priority) continue;
+
+      const targetStock = Math.max(reorderLevel * 2, Math.ceil(sold30d * 1.2), 10);
+      const suggestedQty = Math.max(1, targetStock - onHand);
+      const lastPurchase = lastPurchaseMap.get(pid);
+      const fallbackCostPaise = Math.round((prod.defaultWholesalePricePaise ?? prod.mrpPaise ?? 0) * 0.85);
+      const estimatedUnitCostPaise = lastPurchase?.lastUnitCostPaise ?? fallbackCostPaise;
+
+      suggestions.push({
+        productId: pid,
+        name: prod.name,
+        sku: prod.sku ?? '',
+        packSize: prod.packSize ?? prod.unit ?? '',
+        onHand,
+        reorderLevel,
+        sold30d,
+        daysOfCover,
+        priority,
+        suggestedQty,
+        estimatedUnitCostPaise,
+        mrpPaise: Number(prod.mrpPaise ?? 0),
+        lastSupplierId: lastPurchase?.supplierId ?? '',
+        lastSupplierName: lastPurchase?.supplierName ?? '',
+        lastSupplierPhone: lastPurchase?.supplierPhone ?? '',
+      });
+    }
+
+    suggestions.sort((a, b) => {
+      const pa = priorityRank[a.priority] ?? 9;
+      const pb = priorityRank[b.priority] ?? 9;
+      if (pa !== pb) return pa - pb;
+      return b.sold30d - a.sold30d || a.onHand - b.onHand;
+    });
+
+    res.json({ success: true, data: suggestions });
+  } catch (err) {
+    next(err);
+  }
+});
 
 purchasesRouter.get('/', authenticate, requireBranchAccess, requirePermission('purchase.view'), async (req, res, next) => {
   try {
