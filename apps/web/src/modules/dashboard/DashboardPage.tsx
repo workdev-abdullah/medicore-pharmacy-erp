@@ -1,15 +1,19 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { formatINR, rupeesToPaise } from '@medicore/shared-utils';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   AlertTriangle,
   CheckCircle2,
   Clock,
   FileText,
+  IndianRupee,
+  MessageCircle,
   Package,
   Plus,
   Printer,
   RotateCcw,
   Search,
+  TrendingUp,
+  Users,
 } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { useSelector } from 'react-redux';
@@ -18,7 +22,14 @@ import type { RootState } from '../../store';
 import { InvoicePrintModal } from '../pos/InvoicePrintModal';
 import { SaleReturnModal } from '../sales/SaleReturnModal';
 
-type DashboardTab = 'invoices' | 'lowStock' | 'nearExpiry';
+type DashboardTab = 'invoices' | 'lowStock' | 'nearExpiry' | 'refills' | 'dues';
+
+function buildWhatsAppUrl(phone: string, text: string) {
+  const digits = String(phone || '').replace(/\D/g, '');
+  if (!digits) return null;
+  const intl = digits.length === 10 ? `91${digits}` : digits;
+  return `https://wa.me/${intl}?text=${encodeURIComponent(text)}`;
+}
 
 export function DashboardPage() {
   const qc = useQueryClient();
@@ -39,9 +50,34 @@ export function DashboardPage() {
   const [restockMsg, setRestockMsg] = useState<string | null>(null);
   const [restockErr, setRestockErr] = useState<string | null>(null);
 
+  const todayParams = useMemo(() => {
+    const now = new Date();
+    const from = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0).toISOString();
+    const to = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999).toISOString();
+    return { from, to };
+  }, []);
+
   const { data: pnl } = useQuery({
     queryKey: ['pnl', branchId],
     queryFn: async () => (await apiClient.get('/finance/pnl')).data.data,
+    enabled: Boolean(branchId),
+  });
+
+  const { data: todayOverview } = useQuery({
+    queryKey: ['dash-today-overview', branchId, todayParams],
+    queryFn: async () => (await apiClient.get('/analytics/overview', { params: todayParams })).data.data,
+    enabled: Boolean(branchId),
+  });
+
+  const { data: custIntel } = useQuery({
+    queryKey: ['dash-customer-intel', branchId],
+    queryFn: async () => (await apiClient.get('/analytics/customers')).data.data,
+    enabled: Boolean(branchId),
+  });
+
+  const { data: parties } = useQuery({
+    queryKey: ['dash-parties', branchId],
+    queryFn: async () => (await apiClient.get('/analytics/parties')).data.data,
     enabled: Boolean(branchId),
   });
 
@@ -65,6 +101,14 @@ export function DashboardPage() {
 
   const lowStockList: any[] = alerts?.lowStock ?? [];
   const nearExpiryList: any[] = alerts?.nearExpiry ?? [];
+  const refillList: any[] = custIntel?.refillCandidates ?? [];
+  const retailDuesList: any[] = custIntel?.retailCustomersWithDues ?? [];
+  const wholesaleDuesList: any[] = parties?.wholesaleBuyersWithDues ?? [];
+
+  const todayTotals = todayOverview?.totals ?? {};
+  const totalPendingDuesPaise =
+    (custIntel?.summary?.totalRetailOutstandingPaise ?? 0) + (parties?.wholesaleBuyerOutstandingPaise ?? 0);
+  const totalDueAccounts = retailDuesList.length + wholesaleDuesList.length;
 
   const filteredSales = useMemo(() => {
     const q = invoiceSearch.trim().toLowerCase();
@@ -133,57 +177,106 @@ export function DashboardPage() {
         <div>
           <h1 className="text-2xl font-bold text-slate-900">Pharmacy Dashboard</h1>
           <p className="text-xs text-slate-500">
-            Live branch performance, invoice reprint & returns, low stock restocking, and expiry monitoring.
+            Live branch performance, today&apos;s pulse, invoice reprint &amp; returns, restock, expiry, and refill alerts.
           </p>
         </div>
       </div>
 
-      {/* Clickable KPI Cards */}
-      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
-        <div className="rounded-xl border bg-white p-5">
-          <p className="text-xs font-medium text-slate-500">Gross Sales</p>
-          <p className="mt-2 text-xl font-bold text-emerald-700">{formatINR(pnl?.grossSalesPaise ?? 0)}</p>
+      {/* Today's Live Pulse Strip */}
+      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <div className="rounded-xl border border-emerald-200 bg-emerald-50/60 p-4">
+          <p className="flex items-center gap-1.5 text-xs font-semibold text-emerald-800">
+            <TrendingUp className="h-3.5 w-3.5" /> Today&apos;s Sales ({todayTotals.invoiceCount ?? 0} bills)
+          </p>
+          <p className="mt-1.5 text-xl font-bold text-emerald-900">{formatINR(todayTotals.grandTotalPaise ?? 0)}</p>
+          <p className="mt-0.5 text-[11px] text-emerald-700">
+            Avg Bill: {formatINR(todayTotals.avgBillValuePaise ?? 0)}
+          </p>
         </div>
 
-        <div className="rounded-xl border bg-white p-5">
-          <p className="text-xs font-medium text-slate-500">Net Profit</p>
-          <p className="mt-2 text-xl font-bold text-slate-900">{formatINR(pnl?.netProfitPaise ?? 0)}</p>
+        <div className="rounded-xl border bg-white p-4">
+          <p className="text-xs font-medium text-slate-500">Today&apos;s Est. Gross Profit</p>
+          <p className="mt-1.5 text-xl font-bold text-slate-900">{formatINR(todayTotals.grossProfitPaise ?? 0)}</p>
+          <p className="mt-0.5 text-[11px] text-slate-500">
+            Margin: {todayTotals.grossMarginPercent ?? 0}% • Cash In: {formatINR(todayOverview?.cashSummary?.inPaise ?? 0)}
+          </p>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => setActiveTab('refills')}
+          className={`rounded-xl border bg-white p-4 text-left transition hover:border-emerald-400 ${
+            activeTab === 'refills' ? 'border-emerald-500 ring-1 ring-emerald-500' : ''
+          }`}
+        >
+          <p className="flex items-center gap-1.5 text-xs font-medium text-slate-500">
+            <Users className="h-3.5 w-3.5 text-emerald-600" /> Refill Reminders Due
+          </p>
+          <p className="mt-1.5 text-xl font-bold text-emerald-700">{refillList.length}</p>
+          <p className="mt-0.5 text-[11px] font-semibold text-emerald-700">Send WhatsApp reminders →</p>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveTab('dues')}
+          className={`rounded-xl border bg-white p-4 text-left transition hover:border-rose-400 ${
+            activeTab === 'dues' ? 'border-rose-500 ring-1 ring-rose-500' : ''
+          }`}
+        >
+          <p className="flex items-center gap-1.5 text-xs font-medium text-slate-500">
+            <IndianRupee className="h-3.5 w-3.5 text-rose-600" /> Total Pending Dues ({totalDueAccounts})
+          </p>
+          <p className="mt-1.5 text-xl font-bold text-rose-600">{formatINR(totalPendingDuesPaise)}</p>
+          <p className="mt-0.5 text-[11px] font-semibold text-rose-700">View retail &amp; B2B dues →</p>
+        </button>
+      </div>
+
+      {/* Overall KPI Cards */}
+      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
+        <div className="rounded-xl border bg-white p-4">
+          <p className="text-xs font-medium text-slate-500">Overall Gross Sales</p>
+          <p className="mt-1.5 text-lg font-bold text-emerald-700">{formatINR(pnl?.grossSalesPaise ?? 0)}</p>
+        </div>
+
+        <div className="rounded-xl border bg-white p-4">
+          <p className="text-xs font-medium text-slate-500">Overall Net Profit</p>
+          <p className="mt-1.5 text-lg font-bold text-slate-900">{formatINR(pnl?.netProfitPaise ?? 0)}</p>
         </div>
 
         <button
           type="button"
           onClick={() => setActiveTab('invoices')}
-          className={`rounded-xl border bg-white p-5 text-left transition hover:border-emerald-400 ${
+          className={`rounded-xl border bg-white p-4 text-left transition hover:border-emerald-400 ${
             activeTab === 'invoices' ? 'border-emerald-500 ring-1 ring-emerald-500' : ''
           }`}
         >
           <p className="text-xs font-medium text-slate-500">Total Invoices</p>
-          <p className="mt-2 text-xl font-bold text-slate-900">{pnl?.salesCount ?? sales.length}</p>
-          <p className="mt-1 text-[11px] font-semibold text-emerald-700">View / Reprint / Return →</p>
+          <p className="mt-1.5 text-lg font-bold text-slate-900">{pnl?.salesCount ?? sales.length}</p>
+          <p className="mt-0.5 text-[11px] font-semibold text-emerald-700">View / Reprint / Return →</p>
         </button>
 
         <button
           type="button"
           onClick={() => setActiveTab('lowStock')}
-          className={`rounded-xl border bg-white p-5 text-left transition hover:border-amber-400 ${
+          className={`rounded-xl border bg-white p-4 text-left transition hover:border-amber-400 ${
             activeTab === 'lowStock' ? 'border-amber-500 ring-1 ring-amber-500' : ''
           }`}
         >
           <p className="text-xs font-medium text-slate-500">Low Stock Alerts</p>
-          <p className="mt-2 text-xl font-bold text-amber-600">{lowStockList.length}</p>
-          <p className="mt-1 text-[11px] font-semibold text-amber-700">Click to restock →</p>
+          <p className="mt-1.5 text-lg font-bold text-amber-600">{lowStockList.length}</p>
+          <p className="mt-0.5 text-[11px] font-semibold text-amber-700">Click to restock →</p>
         </button>
 
         <button
           type="button"
           onClick={() => setActiveTab('nearExpiry')}
-          className={`rounded-xl border bg-white p-5 text-left transition hover:border-rose-400 ${
+          className={`rounded-xl border bg-white p-4 text-left transition hover:border-rose-400 ${
             activeTab === 'nearExpiry' ? 'border-rose-500 ring-1 ring-rose-500' : ''
           }`}
         >
           <p className="text-xs font-medium text-slate-500">Expiring (≤ 90 Days)</p>
-          <p className="mt-2 text-xl font-bold text-rose-600">{nearExpiryList.length}</p>
-          <p className="mt-1 text-[11px] font-semibold text-rose-700">Check batches →</p>
+          <p className="mt-1.5 text-lg font-bold text-rose-600">{nearExpiryList.length}</p>
+          <p className="mt-0.5 text-[11px] font-semibold text-rose-700">Check batches →</p>
         </button>
       </div>
 
@@ -205,7 +298,7 @@ export function DashboardPage() {
             activeTab === 'lowStock' ? 'bg-amber-600 text-white' : 'border bg-white text-slate-700 hover:bg-slate-50'
           }`}
         >
-          <Package className="h-3.5 w-3.5" /> Low Stock Alerts ({lowStockList.length})
+          <Package className="h-3.5 w-3.5" /> Low Stock ({lowStockList.length})
         </button>
         <button
           type="button"
@@ -215,6 +308,24 @@ export function DashboardPage() {
           }`}
         >
           <Clock className="h-3.5 w-3.5" /> Expiring Soon ({nearExpiryList.length})
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveTab('refills')}
+          className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold ${
+            activeTab === 'refills' ? 'bg-emerald-600 text-white' : 'border bg-white text-slate-700 hover:bg-slate-50'
+          }`}
+        >
+          <MessageCircle className="h-3.5 w-3.5" /> Refill Reminders ({refillList.length})
+        </button>
+        <button
+          type="button"
+          onClick={() => setActiveTab('dues')}
+          className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-semibold ${
+            activeTab === 'dues' ? 'bg-rose-700 text-white' : 'border bg-white text-slate-700 hover:bg-slate-50'
+          }`}
+        >
+          <IndianRupee className="h-3.5 w-3.5" /> Pending Dues ({totalDueAccounts})
         </button>
       </div>
 
@@ -548,6 +659,133 @@ export function DashboardPage() {
               )}
             </tbody>
           </table>
+        </div>
+      )}
+
+      {/* TAB 4: MONTHLY REFILL REMINDERS */}
+      {activeTab === 'refills' && (
+        <div className="overflow-x-auto rounded-xl border bg-white">
+          <table className="w-full text-left text-xs">
+            <thead className="bg-slate-50 uppercase text-slate-500">
+              <tr>
+                <th className="p-3">Patient</th>
+                <th className="p-3">Last Visit</th>
+                <th className="p-3">Last Medicines</th>
+                <th className="p-3 text-right">Visits</th>
+                <th className="p-3 text-right">WhatsApp</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y">
+              {refillList.length === 0 ? (
+                <tr>
+                  <td colSpan={5} className="p-6 text-center text-xs text-slate-400">
+                    No monthly refill reminders due right now.
+                  </td>
+                </tr>
+              ) : (
+                refillList.map((c: any) => {
+                  const meds = (c.lastMedicines ?? []).slice(0, 3).join(', ');
+                  const msg = `Namaskar ${c.name}, apnar last neya medicine (${meds || 'regular medicines'}) shesh howar somoy hoyeche. Refill dorkar hole amader reply korun ba dokane ashun.`;
+                  const waUrl = buildWhatsAppUrl(c.phone, msg);
+                  return (
+                    <tr key={c.customerId}>
+                      <td className="p-3">
+                        <p className="font-semibold text-slate-900">{c.name}</p>
+                        <p className="text-[11px] text-slate-500">{c.phone}</p>
+                      </td>
+                      <td className="p-3">
+                        <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-800">
+                          {c.daysSinceLastVisit}d ago
+                        </span>
+                      </td>
+                      <td className="max-w-xs truncate p-3 text-slate-600">{meds || '—'}</td>
+                      <td className="p-3 text-right font-semibold">{c.visits}</td>
+                      <td className="p-3 text-right">
+                        {waUrl ? (
+                          <a
+                            href={waUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-emerald-700"
+                          >
+                            <MessageCircle className="h-3.5 w-3.5" /> Remind
+                          </a>
+                        ) : (
+                          <span className="text-slate-400">No phone</span>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {/* TAB 5: PENDING DUES (RETAIL + WHOLESALE) */}
+      {activeTab === 'dues' && (
+        <div className="grid gap-5 lg:grid-cols-2">
+          <div className="rounded-xl border bg-white p-4">
+            <h2 className="mb-3 text-sm font-bold text-slate-900">
+              Retail Customer Dues ({retailDuesList.length})
+            </h2>
+            {retailDuesList.length === 0 ? (
+              <p className="py-4 text-xs text-slate-400">No pending retail customer dues.</p>
+            ) : (
+              <div className="space-y-2">
+                {retailDuesList.map((c: any) => {
+                  const waUrl = buildWhatsAppUrl(
+                    c.phone,
+                    `Namaskar ${c.name}, apnar pharmacy account-e ${formatINR(c.creditBalancePaise)} baki ache. Subidha moto clear kore deben. Dhanyabad.`
+                  );
+                  return (
+                    <div key={c.id} className="flex items-center justify-between rounded-lg bg-slate-50 px-3 py-2 text-xs">
+                      <div>
+                        <p className="font-semibold text-slate-800">{c.name}</p>
+                        <p className="text-[11px] text-slate-500">{c.phone || 'No phone'}</p>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <span className="font-bold text-rose-600">{formatINR(c.creditBalancePaise)}</span>
+                        {waUrl && (
+                          <a
+                            href={waUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="rounded-md bg-emerald-600 p-1.5 text-white hover:bg-emerald-700"
+                            title="Send WhatsApp Due Reminder"
+                          >
+                            <MessageCircle className="h-3.5 w-3.5" />
+                          </a>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          <div className="rounded-xl border bg-white p-4">
+            <h2 className="mb-3 text-sm font-bold text-slate-900">
+              Wholesale Buyer Dues ({wholesaleDuesList.length})
+            </h2>
+            {wholesaleDuesList.length === 0 ? (
+              <p className="py-4 text-xs text-slate-400">No pending wholesale buyer dues.</p>
+            ) : (
+              <div className="space-y-2">
+                {wholesaleDuesList.map((b: any) => (
+                  <div key={b.id} className="flex items-center justify-between rounded-lg bg-slate-50 px-3 py-2 text-xs">
+                    <div>
+                      <p className="font-semibold text-slate-800">{b.businessName}</p>
+                      <p className="text-[11px] text-slate-500">{b.buyerType}</p>
+                    </div>
+                    <span className="font-bold text-rose-600">{formatINR(b.creditBalancePaise)}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
         </div>
       )}
 
