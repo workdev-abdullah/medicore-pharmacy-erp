@@ -1,5 +1,5 @@
 import { formatINR } from '@medicore/shared-utils';
-import { Printer, X } from 'lucide-react';
+import { Check, Copy, MessageCircle, Printer, X } from 'lucide-react';
 import { useState } from 'react';
 
 type PrintLayout = 'A4' | '80MM' | '58MM';
@@ -50,6 +50,14 @@ function formatExpiryMMYY(value: unknown): string {
 function textOrDash(value: unknown): string {
   if (value === null || value === undefined || value === '') return '-';
   return String(value);
+}
+
+function normalizeWhatsAppPhone(phone: string): string {
+  const digits = String(phone || '').replace(/\D/g, '');
+  if (!digits) return '';
+  if (digits.length === 10) return `91${digits}`;
+  if (digits.length === 11 && digits.startsWith('0')) return `91${digits.slice(1)}`;
+  return digits;
 }
 
 const ONES = [
@@ -107,6 +115,12 @@ function getTaxRateLabel(item: any): string {
 
 export function InvoicePrintModal({ sale, onClose }: { sale: any; onClose: () => void }) {
   const [layout, setLayout] = useState<PrintLayout>(getInitialLayout);
+  const [showWaPrompt, setShowWaPrompt] = useState(false);
+  const [waPhoneInput, setWaPhoneInput] = useState(
+    () => String(sale?.customerSnapshot?.phone || sale?.customerPhone || sale?.wholesaleSnapshot?.phone || ''),
+  );
+  const [copied, setCopied] = useState(false);
+
   if (!sale) return null;
 
   function changeLayout(next: PrintLayout) {
@@ -171,6 +185,82 @@ export function InvoicePrintModal({ sale, onClose }: { sale: any; onClose: () =>
     ? `WHOLESALE ${sale.documentTitle || 'TAX INVOICE'}`
     : sale.documentTitle || 'CASH MEMO / TAX INVOICE';
 
+  const savedCustomerPhone = String(cust.phone || sale.customerPhone || ws?.phone || '').trim();
+  const netAmountPaise = sale.netAmountPaise ?? sale.grandTotalPaise ?? 0;
+
+  function buildWhatsAppBillText(): string {
+    const lines: string[] = [];
+    lines.push(`*${pharm.legalName || 'MEDICORE Pharmacy'}*`);
+    const pharmPhone = pharm.phone || pharm.mobile;
+    if (pharmPhone) lines.push(`Phone: ${pharmPhone}`);
+    if (pharm.gstin) lines.push(`GSTIN: ${pharm.gstin}`);
+    lines.push('------------------------');
+    if (isCancelled) lines.push('*[CANCELLED INVOICE]*');
+    lines.push(`*${billHeading}*`);
+    lines.push(`Invoice: ${invoiceNumber}`);
+    lines.push(`Date: ${formatDateTimeIN(invoiceDate)}`);
+    if (isWholesale && ws?.businessName) {
+      lines.push(`Buyer: ${ws.businessName}`);
+    } else if (patientName || cust.name) {
+      lines.push(`Customer: ${patientName || cust.name}`);
+    }
+    if (isRxSale && prescriberName) {
+      lines.push(`Doctor: ${prescriberName}`);
+    }
+    lines.push('------------------------');
+    lines.push('*Medicines:*');
+    items.forEach((item, idx) => {
+      const exp = formatExpiryMMYY(item.expiryDate);
+      const batch = item.batchNumber ? `B:${item.batchNumber}` : '';
+      const meta = [batch, exp !== '-' ? `Exp:${exp}` : ''].filter(Boolean).join(' ');
+      lines.push(
+        `${idx + 1}. ${textOrDash(item.productName)} × ${textOrDash(item.quantity)} — *${formatINR(getLineAmount(item))}*${meta ? ` (${meta})` : ''}`,
+      );
+    });
+    lines.push('------------------------');
+    if (totalDiscountPaise > 0) lines.push(`Discount: -${formatINR(totalDiscountPaise)}`);
+    if (totalTaxPaise > 0) lines.push(`Total GST: ${formatINR(totalTaxPaise)}`);
+    lines.push(`*Net Amount: ${formatINR(netAmountPaise)}*`);
+    lines.push(`Paid: ${formatINR(sale.paidAmountPaise ?? 0)}`);
+    if ((sale.dueAmountPaise ?? 0) > 0) {
+      lines.push(`*Balance Due: ${formatINR(sale.dueAmountPaise)}*`);
+    }
+    if (paymentSummary) lines.push(`Mode: ${paymentSummary}`);
+    if (totalSavingsPaise > 0 && !isWholesale) {
+      lines.push(`You Saved *${formatINR(totalSavingsPaise)}* on MRP!`);
+    }
+    lines.push('------------------------');
+    lines.push('Thank you! Get well soon.');
+    return lines.join('\n');
+  }
+
+  function openWhatsApp(phoneRaw?: string) {
+    const text = buildWhatsAppBillText();
+    const intl = normalizeWhatsAppPhone(phoneRaw ?? '');
+    const url = intl
+      ? `https://wa.me/${intl}?text=${encodeURIComponent(text)}`
+      : `https://wa.me/?text=${encodeURIComponent(text)}`;
+    window.open(url, '_blank', 'noopener,noreferrer');
+  }
+
+  function handleWhatsAppClick() {
+    if (normalizeWhatsAppPhone(savedCustomerPhone)) {
+      openWhatsApp(savedCustomerPhone);
+    } else {
+      setShowWaPrompt((prev) => !prev);
+    }
+  }
+
+  async function handleCopyBillText() {
+    try {
+      await navigator.clipboard.writeText(buildWhatsAppBillText());
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch {
+      // Fallback ignored if clipboard permission denied
+    }
+  }
+
   const dynamicPrintCss =
     layout === 'A4'
       ? `@media print {
@@ -230,7 +320,24 @@ export function InvoicePrintModal({ sale, onClose }: { sale: any; onClose: () =>
               ))}
             </div>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={handleWhatsAppClick}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-green-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-green-700"
+              title={savedCustomerPhone ? `Send bill to ${savedCustomerPhone}` : 'Share bill on WhatsApp'}
+            >
+              <MessageCircle className="h-3.5 w-3.5" />
+              {savedCustomerPhone ? 'WhatsApp Bill' : 'Share WhatsApp'}
+            </button>
+            <button
+              type="button"
+              onClick={handleCopyBillText}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+            >
+              {copied ? <Check className="h-3.5 w-3.5 text-emerald-600" /> : <Copy className="h-3.5 w-3.5" />}
+              {copied ? 'Copied' : 'Copy Text'}
+            </button>
             <button
               type="button"
               onClick={() => window.print()}
@@ -248,6 +355,37 @@ export function InvoicePrintModal({ sale, onClose }: { sale: any; onClose: () =>
             </button>
           </div>
         </div>
+
+        {/* Optional Walk-in WhatsApp Number Bar */}
+        {showWaPrompt && (
+          <div className="no-print flex flex-wrap items-center justify-between gap-2 border-b border-green-200 bg-green-50 px-5 py-2.5 text-xs">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="font-semibold text-green-900">Walk-in WhatsApp No:</span>
+              <input
+                type="tel"
+                value={waPhoneInput}
+                onChange={(e) => setWaPhoneInput(e.target.value)}
+                placeholder="10-digit mobile number"
+                className="w-44 rounded-lg border border-green-300 bg-white px-2.5 py-1 text-xs text-slate-900 focus:border-green-600 focus:outline-none"
+              />
+              <button
+                type="button"
+                disabled={!normalizeWhatsAppPhone(waPhoneInput)}
+                onClick={() => openWhatsApp(waPhoneInput)}
+                className="rounded-lg bg-green-600 px-3 py-1 font-semibold text-white hover:bg-green-700 disabled:opacity-50"
+              >
+                Send to Number
+              </button>
+            </div>
+            <button
+              type="button"
+              onClick={() => openWhatsApp('')}
+              className="font-semibold text-green-800 underline hover:text-green-950"
+            >
+              Or pick contact in WhatsApp →
+            </button>
+          </div>
+        )}
 
         {/* Printable document preview. Existing retail/wholesale data is preserved. */}
         <div className="flex-1 overflow-auto bg-slate-100 p-6">
@@ -267,7 +405,7 @@ export function InvoicePrintModal({ sale, onClose }: { sale: any; onClose: () =>
               </div>
             )}
 
-            {/* Pharmacy identity and licence header, following the supplied bill format. */}
+            {/* Pharmacy identity and licence header */}
             <div className="print-avoid-break border-b-2 border-slate-700 pb-2 text-center">
               <p className={`${layout === 'A4' ? 'text-base' : 'text-xs'} font-extrabold uppercase tracking-wide`}>
                 {pharm.legalName || 'MEDICORE Pharmacy'}
@@ -351,7 +489,7 @@ export function InvoicePrintModal({ sale, onClose }: { sale: any; onClose: () =>
               </div>
             )}
 
-            {/* A4 item register-style grid, including the fields visible on your sample bill. */}
+            {/* A4 item register-style grid */}
             {layout === 'A4' ? (
               <table className="mt-2 w-full border-collapse text-left text-[8px] leading-tight">
                 <thead>
@@ -420,7 +558,7 @@ export function InvoicePrintModal({ sale, onClose }: { sale: any; onClose: () =>
               </div>
             )}
 
-            {/* Tax, discount, rounding, payment and net amount summary retained and expanded. */}
+            {/* Tax, discount, rounding, payment and net amount summary */}
             <div className="print-avoid-break mt-2 space-y-0.5 border-b border-dashed border-slate-500 pb-2">
               <div className="flex justify-between">
                 <span>Taxable Value / Subtotal</span>
@@ -447,7 +585,7 @@ export function InvoicePrintModal({ sale, onClose }: { sale: any; onClose: () =>
               )}
               <div className="flex justify-between border-t border-slate-500 pt-1 text-sm font-extrabold">
                 <span>NET AMOUNT</span>
-                <span>{formatINR(sale.netAmountPaise ?? sale.grandTotalPaise ?? 0)}</span>
+                <span>{formatINR(netAmountPaise)}</span>
               </div>
               <div className="flex justify-between"><span>Paid</span><span>{formatINR(sale.paidAmountPaise ?? 0)}</span></div>
               {sale.dueAmountPaise > 0 && (
@@ -457,14 +595,14 @@ export function InvoicePrintModal({ sale, onClose }: { sale: any; onClose: () =>
                 <p className="pt-0.5 text-[9px] text-slate-600"><b>Payment Mode:</b> {paymentSummary}</p>
               )}
               <p className="pt-1 text-[9px] font-semibold">
-                Amount in words: {amountInWords(sale.netAmountPaise ?? sale.grandTotalPaise ?? 0)}
+                Amount in words: {amountInWords(netAmountPaise)}
               </p>
               {totalSavingsPaise > 0 && !isWholesale && (
                 <p className="pt-1 text-center text-[10px] font-bold">You Saved {formatINR(totalSavingsPaise)} on MRP!</p>
               )}
             </div>
 
-            {/* Existing footer guidance retained; optional pharmacy-specific footer can override it. */}
+            {/* Footer & Signatory */}
             <div className="print-avoid-break mt-2 grid grid-cols-2 gap-2 text-[9px]">
               <div>
                 {footerText ? (
